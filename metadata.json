@@ -1,0 +1,6 @@
+{
+  "name": "Thung Lũng Nắng Xanh 3D",
+  "description": "Thế giới mô phỏng Solarpunk 3D sống động với cư dân tự do ý chí, hòm phiếu dân chủ theo pháp luật, chu kỳ ngày đêm bốn mùa, Dark Mode và xưởng sáng tạo đa phương tiện.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1556 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thung Lũng Nắng Xanh - Bản 5.0</title>
+  <style>
+    :root {
+      --bg-cream: #f6f4ec;
+      --panel-bg: rgba(255, 253, 247, 0.94);
+      --border-soft: #dcd7c5;
+      --text-main: #233329;
+      --text-muted: #5a6e61;
+      --accent-green: #2e8b57;
+      --accent-green-light: #e3f3ea;
+      --accent-amber: #d9822b;
+      --accent-sky: #2b7a9b;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    body {
+      background: var(--bg-cream);
+      color: var(--text-main);
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Header Bar */
+    header {
+      background: var(--panel-bg);
+      border-bottom: 1px solid var(--border-soft);
+      padding: 8px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 20;
+      box-shadow: 0 2px 10px rgba(35, 51, 41, 0.06);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #38a169, #ecc94b);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-weight: bold;
+      font-size: 16px;
+      box-shadow: 0 2px 6px rgba(56, 161, 105, 0.3);
+    }
+
+    .brand h1 {
+      font-size: 15px;
+      font-weight: 700;
+      color: #1c3526;
+    }
+
+    .badge-v5 {
+      font-size: 11px;
+      font-weight: 700;
+      background: #e3f3ea;
+      color: #236c43;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid #bce2cd;
+    }
+
+    .status-pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+    }
+
+    .pill {
+      background: #efece1;
+      border: 1px solid var(--border-soft);
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .controls-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border-soft);
+      background: #ffffff;
+      color: var(--text-main);
+      padding: 5px 9px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+
+    button:hover {
+      background: #f0ede2;
+      transform: translateY(-1px);
+    }
+
+    button.active {
+      background: var(--accent-green);
+      color: #ffffff;
+      border-color: var(--accent-green);
+    }
+
+    button.weather-btn.active {
+      background: var(--accent-sky);
+      border-color: var(--accent-sky);
+      color: #fff;
+    }
+
+    /* Main Workspace */
+    .workspace {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    #simCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Floating Hint */
+    .canvas-hint {
+      position: absolute;
+      bottom: 14px;
+      left: 14px;
+      background: rgba(255, 253, 247, 0.88);
+      backdrop-filter: blur(6px);
+      border: 1px solid var(--border-soft);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      color: var(--text-muted);
+      pointer-events: none;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+    }
+
+    /* Drawer Toggle Button */
+    #drawerToggle {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      z-index: 15;
+      background: var(--panel-bg);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+      padding: 7px 13px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Right Collapsible Drawer */
+    aside#rightDrawer {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      bottom: 12px;
+      width: 340px;
+      max-width: calc(100vw - 24px);
+      background: var(--panel-bg);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border-soft);
+      border-radius: 18px;
+      box-shadow: 0 10px 30px rgba(30, 45, 35, 0.14);
+      z-index: 18;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+    }
+
+    aside#rightDrawer.closed {
+      transform: translateX(calc(100% + 24px));
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .drawer-header {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 4px;
+    }
+
+    .tab-btn {
+      padding: 5px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+    }
+
+    .tab-btn.active {
+      background: var(--accent-green-light);
+      color: var(--accent-green);
+      font-weight: 700;
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card {
+      background: #ffffff;
+      border: 1px solid #e6e2d3;
+      border-radius: 12px;
+      padding: 10px;
+    }
+
+    .card h3 {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 6px;
+      color: #1f3b2c;
+    }
+
+    .stat-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      margin-top: 5px;
+    }
+
+    .bar-bg {
+      width: 62%;
+      height: 7px;
+      background: #ebe8dc;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.3s ease;
+    }
+
+    .tag-pill {
+      display: inline-block;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #eef5f0;
+      color: #2b6b48;
+      font-weight: 600;
+      margin-right: 4px;
+      margin-bottom: 4px;
+    }
+
+    .whisper-box {
+      display: flex;
+      gap: 6px;
+      margin-top: 6px;
+    }
+
+    .whisper-box input {
+      flex: 1;
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 12px;
+      outline: none;
+      background: #fcfbf7;
+    }
+
+    .whisper-box input:focus {
+      border-color: var(--accent-green);
+    }
+
+    .list-item {
+      font-size: 12px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: #faf8f2;
+      border: 1px solid #ede9dc;
+      margin-bottom: 5px;
+      line-height: 1.4;
+    }
+
+    .citizen-chip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: #faf8f2;
+      border: 1px solid #ede9dc;
+      margin-bottom: 4px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+
+    .citizen-chip:hover {
+      background: #eef6f0;
+      border-color: #b7dec6;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Thanh điều khiển trên cùng -->
+  <header>
+    <div class="brand">
+      <div class="brand-icon">☀️</div>
+      <div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <h1>Thung Lũng Nắng Xanh</h1>
+          <span class="badge-v5">Bản 5.0</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="status-pills">
+      <div class="pill" id="pillDay">📅 Ngày 1</div>
+      <div class="pill" id="pillSeason">🌸 Mùa Xuân</div>
+      <div class="pill" id="pillTime">🌅 07:30 • Sáng</div>
+      <div class="pill" id="pillPop">👥 16 cư dân</div>
+      <div class="pill" id="pillFood">🌾 Kho: 240</div>
+    </div>
+
+    <div class="controls-group">
+      <button class="weather-btn active" data-weather="sunny" title="Trời nắng đẹp">☀️ Nắng</button>
+      <button class="weather-btn" data-weather="rain" title="Mưa rào tưới mát">🌧️ Mưa</button>
+      <button class="weather-btn" data-weather="snow" title="Tuyết rơi mùa đông">❄️ Tuyết</button>
+      <button id="btnToggleDayNight" title="Chuyển nhanh Ngày / Đêm">🌓 Ngày/Đêm</button>
+      <span style="width:1px;height:18px;background:#dcd7c5;margin:0 2px;"></span>
+      <button class="speed-btn" data-speed="0">⏸ Dừng</button>
+      <button class="speed-btn active" data-speed="1">▶ 1x</button>
+      <button class="speed-btn" data-speed="5">⏩ 5x</button>
+      <button class="speed-btn" data-speed="15">⏭ 15x</button>
+    </div>
+  </header>
+
+  <!-- Không gian mô phỏng chính -->
+  <div class="workspace">
+    <canvas id="simCanvas"></canvas>
+
+    <div class="canvas-hint">
+      💡 Chạm vào bất kỳ <b>cư dân</b> nào để xem tâm trí, gia đình & thì thầm • Kéo hoặc cuộn để quan sát toàn thung lũng
+    </div>
+
+    <button id="drawerToggle">📋 Bảng Xã Hội & Cư Dân</button>
+
+    <!-- Ngăn kéo thông tin gọn gàng bên phải -->
+    <aside id="rightDrawer" class="closed">
+      <div class="drawer-header">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="citizen">Cư Dân</button>
+          <button class="tab-btn" data-tab="society">Xã Hội</button>
+          <button class="tab-btn" data-tab="log">Nhật Ký</button>
+        </div>
+        <button id="closeDrawer" style="border:none;background:transparent;font-size:15px;padding:2px 6px;">✕</button>
+      </div>
+      <div class="drawer-body" id="drawerContent"></div>
+    </aside>
+  </div>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById('simCanvas');
+      const ctx = canvas.getContext('2d');
+
+      // Trạng thái toàn cục của thế giới
+      const world = {
+        day: 1,
+        minuteOfDay: 7 * 60 + 30, // 07:30 sáng
+        seasonIndex: 0, // 0: Xuân, 1: Hạ, 2: Thu, 3: Đông
+        seasons: ['Xuân', 'Hạ', 'Thu', 'Đông'],
+        seasonIcons: ['🌸', '🌻', '🍁', '❄️'],
+        weather: 'sunny', // 'sunny' | 'rain' | 'snow'
+        snowCover: 0, // 0 -> 1 độ dày tuyết phủ mái nhà & mặt đất
+        speed: 1,
+        foodStock: 240,
+        knowledgePoints: 35,
+        harmony: 92,
+        selectedCitizenId: null,
+        activeTab: 'citizen',
+        inventions: [
+          { id: 'solar_irrigation', name: 'Tưới nhỏ giọt cảm biến nắng', cost: 40, unlocked: true, desc: '+25% sản lượng Vườn Sinh Thái' },
+          { id: 'algae_lanterns', name: 'Đèn lồng tảo phát quang sinh học', cost: 75, unlocked: false, desc: 'Thắp sáng ấm áp ban đêm & tăng niềm vui' },
+          { id: 'herbal_distiller', name: 'Máy chưng cất tinh dầu thảo mộc', cost: 115, unlocked: false, desc: 'Chữa bệnh nhanh gấp đôi tại Trạm Y Tế' },
+          { id: 'wind_harvester', name: 'Tuabin gió tầng cao êm ái', cost: 160, unlocked: false, desc: 'Tự động tạo lương thực & tri thức mỗi ngày' }
+        ],
+        activeLaw: 'Chia sẻ 20% nông sản thu hoạch vào Kho Chung cho người cao tuổi & trẻ nhỏ.',
+        lawsPool: [
+          'Chia sẻ 20% nông sản thu hoạch vào Kho Chung cho người cao tuổi & trẻ nhỏ.',
+          'Tổ chức Lễ Hội Đom Đóm & Âm Nhạc mỗi tối cuối tuần tại Quảng Trường.',
+          'Ưu tiên trồng thêm cây ăn trái ven sông để chống xói mòn và làm mát.',
+          'Khuyến khích thanh niên dành buổi chiều học nghề tại Viện Sáng Chế.'
+        ],
+        logs: []
+      };
+
+      // Các công trình biểu tượng trong thung lũng (tọa độ lưới isometric 0..20)
+      const landmarks = [
+        { id: 'farm', name: 'Vườn Sinh Thái & Nhà Kính', gx: 5.5, gy: 4.5, type: 'greenhouse', color: '#48bb78' },
+        { id: 'lab', name: 'Viện Sáng Chế Năng Lượng', gx: 11.5, gy: 3.8, type: 'lab', color: '#4299e1' },
+        { id: 'school', name: 'Trường Học Rừng', gx: 4.2, gy: 9.2, type: 'school', color: '#ed8936' },
+        { id: 'plaza', name: 'Quảng Trường Hội Đồng', gx: 9.8, gy: 8.8, type: 'plaza', color: '#ecc94b' },
+        { id: 'market', name: 'Chợ Trao Đổi & Bến Cá', gx: 14.5, gy: 8.5, type: 'market', color: '#f56565' },
+        { id: 'clinic', name: 'Trạm Y Tế Thảo Mộc', gx: 6.2, gy: 13.8, type: 'clinic', color: '#38b2ac' },
+        { id: 'patrol', name: 'Trạm Hòa Giải Cộng Đồng', gx: 11.2, gy: 13.5, type: 'patrol', color: '#667eea' },
+        { id: 'homes_west', name: 'Khu Nhà Vòm Đất Nện Tây', gx: 3.5, gy: 14.5, type: 'home', color: '#d69e2e' },
+        { id: 'homes_east', name: 'Khu Nhà Vườn Ven Sông', gx: 13.8, gy: 13.2, type: 'home', color: '#dd6b20' }
+      ];
+
+      // Danh sách tên & tính cách mẫu
+      const firstNames = ['An Nhiên', 'Minh Quang', 'Thảo Vy', 'Bảo Lâm', 'Hà My', 'Tuấn Kiệt', 'Lan Chi', 'Hoàng Nam', 'Mai Phương', 'Đức Anh', 'Khánh Linh', 'Nhật Minh', 'Thanh Trúc', 'Gia Huy', 'Ngọc Diệp', 'Hải Đăng', 'Tường Vy', 'Quốc Bảo', 'Yến Nhi', 'Minh Triết'];
+      const personalities = ['Mơ mộng • Tinh tế', 'Thực tế • Ấm áp', 'Tò mò • Sáng tạo', 'Điềm đạm • Nhân hậu', 'Hồn hậu • Yêu thiên nhiên', 'Nhiệt huyết • Lạc quan'];
+      const jobs = ['Nông dân', 'Ngư dân', 'Thầy thuốc', 'Nhà sáng chế', 'Giáo viên', 'Người hòa giải', 'Thương nhân'];
+      const outfitColors = ['#2f855a', '#c05621', '#2b6cb0', '#b7791f', '#805ad5', '#2c7a7b', '#c53030', '#4a5568'];
+
+      let nextCitizenId = 1;
+      const citizens = [];
+
+      function getLifeStage(age) {
+        if (age < 15) return 'Trẻ em';
+        if (age < 26) return 'Thanh niên';
+        if (age < 60) return 'Trưởng thành';
+        return 'Cao tuổi';
+      }
+
+      function createCitizen(custom = {}) {
+        const age = custom.age !== undefined ? custom.age : (18 + Math.floor(Math.random() * 38));
+        const stage = getLifeStage(age);
+        const job = stage === 'Trẻ em' ? 'Học sinh' : (stage === 'Cao tuổi' ? 'Cố vấn làng' : (custom.job || jobs[Math.floor(Math.random() * jobs.length)]));
+        const name = custom.name || firstNames[(nextCitizenId - 1) % firstNames.length] + (nextCitizenId > firstNames.length ? ` ${Math.floor(nextCitizenId / firstNames.length) + 1}` : '');
+        const home = Math.random() < 0.5 ? landmarks.find(l => l.id === 'homes_west') : landmarks.find(l => l.id === 'homes_east');
+
+        const cit = {
+          id: nextCitizenId++,
+          name,
+          age,
+          stage,
+          job,
+          personality: custom.personality || personalities[Math.floor(Math.random() * personalities.length)],
+          outfit: outfitColors[Math.floor(Math.random() * outfitColors.length)],
+          gx: home.gx + (Math.random() - 0.5) * 2,
+          gy: home.gy + (Math.random() - 0.5) * 2,
+          targetGx: home.gx,
+          targetGy: home.gy,
+          activity: 'Dạo bước ngắm cảnh',
+          energy: 80 + Math.random() * 20,
+          hunger: 80 + Math.random() * 20,
+          mood: 85 + Math.random() * 15,
+          health: 100,
+          isSick: false,
+          partnerId: null,
+          parents: custom.parents || [],
+          childrenIds: [],
+          memories: custom.memories || [`Bắt đầu một ngày mới bình yên tại Thung Lũng Nắng Xanh.`],
+          speech: '',
+          speechTimer: 0,
+          decisionTimer: Math.random() * 3,
+          chatCooldown: 4 + Math.random() * 8
+        };
+        citizens.push(cit);
+        return cit;
+      }
+
+      function addLog(text, icon = '🌿') {
+        const hh = String(Math.floor(world.minuteOfDay / 60) % 24).padStart(2, '0');
+        const mm = String(Math.floor(world.minuteOfDay % 60)).padStart(2, '0');
+        world.logs.unshift({
+          time: `Ngày ${world.day} • ${hh}:${mm}`,
+          icon,
+          text
+        });
+        if (world.logs.length > 45) world.logs.pop();
+      }
+
+      function addMemory(cit, text) {
+        if (cit.memories[0] === text) return;
+        cit.memories.unshift(text);
+        if (cit.memories.length > 8) cit.memories.pop();
+      }
+
+      // Khởi tạo 16 cư dân ban đầu đa thế hệ
+      const initialSpecs = [
+        { name: 'An Nhiên', age: 27, job: 'Nông dân' },
+        { name: 'Minh Quang', age: 29, job: 'Nhà sáng chế' },
+        { name: 'Thảo Vy', age: 31, job: 'Thương nhân' },
+        { name: 'Bảo Lâm', age: 34, job: 'Ngư dân' },
+        { name: 'Hà My', age: 28, job: 'Giáo viên' },
+        { name: 'Tuấn Kiệt', age: 25, job: 'Ngư dân' },
+        { name: 'Lan Chi', age: 24, job: 'Nông dân' },
+        { name: 'Hoàng Nam', age: 38, job: 'Người hòa giải' },
+        { name: 'Mai Phương', age: 33, job: 'Thầy thuốc' },
+        { name: 'Đức Anh', age: 42, job: 'Nhà sáng chế' },
+        { name: 'Khánh Linh', age: 22, job: 'Thương nhân' },
+        { name: 'Nhật Minh', age: 66, job: 'Cố vấn làng' },
+        { name: 'Thanh Trúc', age: 64, job: 'Cố vấn làng' },
+        { name: 'Gia Huy', age: 10, job: 'Học sinh' },
+        { name: 'Ngọc Diệp', age: 8, job: 'Học sinh' },
+        { name: 'Hải Đăng', age: 19, job: 'Nông dân' }
+      ];
+      initialSpecs.forEach(s => createCitizen(s));
+      // Kết đôi sẵn 1 cặp vợ chồng để tạo gia đình tự nhiên
+      citizens[0].partnerId = citizens[1].id;
+      citizens[1].partnerId = citizens[0].id;
+      addLog('Bình minh rực rỡ chiếu xuống Thung Lũng Nắng Xanh, 16 cư dân bắt đầu nhịp sống mới.', '🌅');
+
+      // Hệ thống hạt môi trường (Mưa, Tuyết, Đom đóm, Sóng biển, Thuyền cá)
+      const raindrops = Array.from({ length: 130 }, () => ({
+        x: Math.random() * 1600,
+        y: Math.random() * 1000,
+        len: 10 + Math.random() * 12,
+        speed: 380 + Math.random() * 180
+      }));
+
+      const snowflakes = Array.from({ length: 110 }, () => ({
+        x: Math.random() * 1600,
+        y: Math.random() * 1000,
+        r: 1.8 + Math.random() * 2.6,
+        speedY: 45 + Math.random() * 45,
+        drift: Math.random() * Math.PI * 2
+      }));
+
+      const fireflies = Array.from({ length: 42 }, () => ({
+        gx: 2 + Math.random() * 14,
+        gy: 2 + Math.random() * 14,
+        phase: Math.random() * Math.PI * 2
+      }));
+
+      let boatPhase = 0;
+
+      // Chuyển đổi tọa độ Isometric (gx, gy) sang màn hình (sx, sy)
+      function isoToScreen(gx, gy, originX, originY, tileW, tileH) {
+        return {
+          x: originX + (gx - gy) * (tileW / 2),
+          y: originY + (gx + gy) * (tileH / 2)
+        };
+      }
+
+      // Lập kế hoạch hành động tiếp theo cho cư dân
+      function decideCitizenAction(cit) {
+        const hour = (world.minuteOfDay / 60) % 24;
+        const isNight = hour >= 21 || hour < 5.5;
+
+        // 1. Nếu bị ốm -> tới Trạm Y Tế Thảo Mộc
+        if (cit.isSick) {
+          const clinic = landmarks.find(l => l.id === 'clinic');
+          cit.targetGx = clinic.gx + (Math.random() - 0.5) * 1.2;
+          cit.targetGy = clinic.gy + (Math.random() - 0.5) * 1.2;
+          cit.activity = 'Điều trị tại Trạm Y Tế Thảo Mộc';
+          return;
+        }
+
+        // 2. Ban đêm -> về khu nhà ở nghỉ ngơi
+        if (isNight) {
+          const home = cit.id % 2 === 0 ? landmarks.find(l => l.id === 'homes_west') : landmarks.find(l => l.id === 'homes_east');
+          cit.targetGx = home.gx + (Math.random() - 0.5) * 1.8;
+          cit.targetGy = home.gy + (Math.random() - 0.5) * 1.8;
+          cit.activity = 'Nghỉ ngơi ấm áp trong nhà';
+          return;
+        }
+
+        // 3. Nếu đói -> ghé Chợ Trao Đổi hoặc Quảng Trường dùng bữa
+        if (cit.hunger < 45 && world.foodStock > 5) {
+          const market = landmarks.find(l => l.id === 'market');
+          cit.targetGx = market.gx + (Math.random() - 0.5) * 1.5;
+          cit.targetGy = market.gy + (Math.random() - 0.5) * 1.5;
+          cit.activity = 'Dùng bữa & trao đổi nông sản';
+          cit.hunger = Math.min(100, cit.hunger + 35);
+          world.foodStock = Math.max(0, world.foodStock - 2);
+          return;
+        }
+
+        // 4. Giờ làm việc / học tập ban ngày (7h - 17h)
+        if (hour >= 7 && hour < 17) {
+          let dest = landmarks.find(l => l.id === 'plaza');
+          if (cit.stage === 'Trẻ em') {
+            dest = landmarks.find(l => l.id === 'school');
+            cit.activity = 'Học thiên nhiên tại Trường Học Rừng';
+          } else if (cit.job === 'Nông dân') {
+            dest = landmarks.find(l => l.id === 'farm');
+            cit.activity = 'Chăm sóc rau & hoa trong Nhà Kính';
+          } else if (cit.job === 'Ngư dân') {
+            // Ra bến sông & vịnh biển đánh cá
+            cit.targetGx = 15.8 + (Math.random() - 0.5) * 1.2;
+            cit.targetGy = 10.2 + (Math.random() - 0.5) * 2.2;
+            cit.activity = 'Đánh bắt cá bên bờ sông & vịnh biển';
+            return;
+          } else if (cit.job === 'Nhà sáng chế') {
+            dest = landmarks.find(l => l.id === 'lab');
+            cit.activity = 'Nghiên cứu công nghệ xanh tại Viện Sáng Chế';
+          } else if (cit.job === 'Thầy thuốc') {
+            dest = landmarks.find(l => l.id === 'clinic');
+            cit.activity = 'Bào chế trà & thuốc thảo mộc';
+          } else if (cit.job === 'Giáo viên') {
+            dest = landmarks.find(l => l.id === 'school');
+            cit.activity = 'Giảng dạy cho trẻ em trong làng';
+          } else if (cit.job === 'Người hòa giải') {
+            dest = landmarks.find(l => l.id === 'patrol');
+            cit.activity = 'Tuần tra giữ gìn bình yên cộng đồng';
+          } else if (cit.job === 'Thương nhân') {
+            dest = landmarks.find(l => l.id === 'market');
+            cit.activity = 'Điều phối hàng hóa tại Chợ Trao Đổi';
+          } else {
+            dest = landmarks.find(l => l.id === 'plaza');
+            cit.activity = 'Trò chuyện & cố vấn tại Quảng Trường';
+          }
+          cit.targetGx = dest.gx + (Math.random() - 0.5) * 1.6;
+          cit.targetGy = dest.gy + (Math.random() - 0.5) * 1.6;
+          return;
+        }
+
+        // 5. Chiều tối (17h - 21h) -> tụ họp Quảng Trường Hội Đồng hoặc dạo ven sông
+        const plaza = landmarks.find(l => l.id === 'plaza');
+        cit.targetGx = plaza.gx + (Math.random() - 0.5) * 2.8;
+        cit.targetGy = plaza.gy + (Math.random() - 0.5) * 2.8;
+        cit.activity = 'Sum họp & thảo luận dân chủ buổi tối';
+      }
+
+      // Xử lý tương tác xã hội, kết đôi, sinh con, phát minh & vòng đời mỗi ngày mới
+      function onNewDay() {
+        world.day += 1;
+
+        // Chuyển mùa mỗi 7 ngày
+        const newSeasonIdx = Math.floor((world.day - 1) / 7) % 4;
+        if (newSeasonIdx !== world.seasonIndex) {
+          world.seasonIndex = newSeasonIdx;
+          const sName = world.seasons[world.seasonIndex];
+          addLog(`Thung lũng bước sang Mùa ${sName} với cảnh sắc thiên nhiên mới mẻ.`, world.seasonIcons[world.seasonIndex]);
+          if (sName === 'Đông') world.weather = 'snow';
+          else if (sName === 'Hạ' && Math.random() < 0.5) world.weather = 'rain';
+          else world.weather = 'sunny';
+        }
+
+        // Cuộc bỏ phiếu dân chủ tại Quảng Trường mỗi 4 ngày
+        if (world.day % 4 === 0) {
+          const nextLaw = world.lawsPool[Math.floor(Math.random() * world.lawsPool.length)];
+          world.activeLaw = nextLaw;
+          world.harmony = Math.min(100, world.harmony + 3);
+          addLog(`Hội Đồng Dân Chủ đã bỏ phiếu thông qua nghị quyết: "${nextLaw}"`, '🗳️');
+        }
+
+        // Kiểm tra mở khóa phát minh mới từ Viện Sáng Chế
+        const nextInv = world.inventions.find(inv => !inv.unlocked);
+        if (nextInv && world.knowledgePoints >= nextInv.cost) {
+          nextInv.unlocked = true;
+          addLog(`Đột phá khoa học! Viện Sáng Chế đã phát minh thành công "${nextInv.name}" (${nextInv.desc}).`, '💡');
+          citizens.forEach(c => addMemory(c, `Vui mừng đón nhận phát minh mới: ${nextInv.name}.`));
+        }
+
+        // Cập nhật tuổi tác, sức khỏe, sinh nở & tuổi già (mỗi 3 ngày tăng 1 tuổi để dễ quan sát vòng đời)
+        const ageUp = world.day % 3 === 0;
+        for (let i = citizens.length - 1; i >= 0; i--) {
+          const c = citizens[i];
+          if (ageUp) {
+            c.age += 1;
+            const newStage = getLifeStage(c.age);
+            if (newStage !== c.stage) {
+              c.stage = newStage;
+              if (newStage === 'Thanh niên') {
+                c.job = jobs[Math.floor(Math.random() * jobs.length)];
+                addLog(`${c.name} đã trưởng thành và chọn nghề ${c.job} để cống hiến cho thung lũng.`, '🎓');
+                addMemory(c, `Tốt nghiệp Trường Học Rừng và trở thành ${c.job}.`);
+              } else if (newStage === 'Cao tuổi') {
+                c.job = 'Cố vấn làng';
+                addLog(`${c.name} bước vào tuổi cao niên, trở thành Cố vấn truyền kinh nghiệm cho thế hệ trẻ.`, '🌿');
+              }
+            }
+          }
+
+          // Nguy cơ nhiễm cảm lạnh nhẹ nếu trời mưa/tuyết
+          if (!c.isSick && (world.weather === 'rain' || world.weather === 'snow') && Math.random() < 0.04) {
+            c.isSick = true;
+            c.health = 65;
+            addLog(`${c.name} bị cảm lạnh do thời tiết và đang tìm đến Trạm Y Tế Thảo Mộc.`, '🍵');
+            addMemory(c, 'Bị cảm nhẹ và được chăm sóc tận tình tại Trạm Y Tế.');
+          }
+
+          // Sinh con nếu đã kết đôi, độ tuổi 22..45 và dân số < 28
+          if (c.partnerId && c.age >= 22 && c.age <= 45 && citizens.length < 28 && Math.random() < 0.08) {
+            const partner = citizens.find(p => p.id === c.partnerId);
+            if (partner && c.id < partner.id) {
+              const baby = createCitizen({
+                age: 0,
+                parents: [c.name, partner.name],
+                memories: [`Chào đời trong vòng tay yêu thương của ${c.name} và ${partner.name}.`]
+              });
+              c.childrenIds.push(baby.id);
+              partner.childrenIds.push(baby.id);
+              addLog(`Tin vui! Gia đình ${c.name} & ${partner.name} vừa đón chào thành viên mới bé ${baby.name}.`, '👶');
+              addMemory(c, `Hạnh phúc đón bé ${baby.name} chào đời.`);
+              addMemory(partner, `Hạnh phúc đón bé ${baby.name} chào đời.`);
+            }
+          }
+
+          // Qua đời thanh thản vì tuổi già (> 78 tuổi)
+          if (c.age > 78 && Math.random() < (c.age - 76) * 0.06 && citizens.length > 8) {
+            addLog(`Cụ ${c.name} (${c.age} tuổi) đã khép lại hành trình trọn vẹn và ra đi thanh thản giữa vườn hoa.`, '🕊️');
+            if (world.selectedCitizenId === c.id) world.selectedCitizenId = null;
+            citizens.splice(i, 1);
+          }
+        }
+      }
+
+      // Cập nhật mô phỏng theo thời gian thực
+      function updateSimulation(dt) {
+        if (world.speed === 0) return;
+        const simDt = dt * world.speed;
+
+        // Trôi thời gian trong ngày (1 giây thực ở 1x = 12 phút trong game)
+        const prevMinute = world.minuteOfDay;
+        world.minuteOfDay += simDt * 12;
+        if (world.minuteOfDay >= 1440) {
+          world.minuteOfDay -= 1440;
+          onNewDay();
+        }
+
+        // Tự động đổi thời tiết ngẫu nhiên nhẹ nhàng mỗi buổi
+        if (Math.floor(prevMinute / 360) !== Math.floor(world.minuteOfDay / 360)) {
+          if (world.seasons[world.seasonIndex] === 'Đông') {
+            world.weather = Math.random() < 0.65 ? 'snow' : 'sunny';
+          } else {
+            const r = Math.random();
+            world.weather = r < 0.72 ? 'sunny' : 'rain';
+          }
+        }
+
+        // Tích tụ hoặc tan tuyết
+        if (world.weather === 'snow') {
+          world.snowCover = Math.min(1, world.snowCover + simDt * 0.04);
+        } else {
+          world.snowCover = Math.max(0, world.snowCover - simDt * 0.03);
+        }
+
+        // Sản xuất tài nguyên từ các nghề nghiệp
+        const farmBonus = world.inventions[0].unlocked ? 1.25 : 1.0;
+        const windBonus = world.inventions[3].unlocked ? 0.5 : 0;
+        world.foodStock = Math.min(999, world.foodStock + (0.28 * farmBonus + windBonus) * simDt);
+        world.knowledgePoints += (0.22 + windBonus * 0.4) * simDt;
+
+        // Cập nhật từng cư dân
+        for (let i = 0; i < citizens.length; i++) {
+          const c = citizens[i];
+          c.decisionTimer -= simDt;
+          c.chatCooldown -= simDt;
+          if (c.speechTimer > 0) c.speechTimer -= dt;
+
+          c.hunger = Math.max(10, c.hunger - 0.35 * simDt);
+          c.energy = Math.max(15, c.energy - 0.25 * simDt);
+
+          // Hồi phục khi ở Trạm Y Tế
+          const clinic = landmarks.find(l => l.id === 'clinic');
+          if (c.isSick && Math.hypot(c.gx - clinic.gx, c.gy - clinic.gy) < 2.2) {
+            const healRate = world.inventions[2].unlocked ? 14 : 7;
+            c.health = Math.min(100, c.health + healRate * simDt);
+            if (c.health >= 100) {
+              c.isSick = false;
+              c.speech = 'Cảm ơn thầy thuốc, mình khỏe hẳn rồi!';
+              c.speechTimer = 4;
+              addMemory(c, 'Được chữa khỏi bệnh tại Trạm Y Tế Thảo Mộc.');
+            }
+          }
+
+          if (c.decisionTimer <= 0) {
+            decideCitizenAction(c);
+            c.decisionTimer = 3.5 + Math.random() * 4;
+          }
+
+          // Di chuyển mượt tới mục tiêu
+          const dx = c.targetGx - c.gx;
+          const dy = c.targetGy - c.gy;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 0.12) {
+            const moveSpd = (c.stage === 'Cao tuổi' ? 0.95 : 1.45) * simDt;
+            c.gx += (dx / dist) * Math.min(dist, moveSpd);
+            c.gy += (dy / dist) * Math.min(dist, moveSpd);
+          }
+
+          // Tương tác gặp gỡ khi hai cư dân ở gần nhau
+          if (c.chatCooldown <= 0) {
+            for (let j = i + 1; j < citizens.length; j++) {
+              const other = citizens[j];
+              if (other.chatCooldown <= 0 && Math.hypot(c.gx - other.gx, c.gy - other.gy) < 1.15) {
+                c.chatCooldown = 18 + Math.random() * 14;
+                other.chatCooldown = 18 + Math.random() * 14;
+                c.mood = Math.min(100, c.mood + 5);
+                other.mood = Math.min(100, other.mood + 5);
+
+                // Cơ hội nảy sinh tình cảm & kết đôi nếu cả hai độc thân trưởng thành
+                if (!c.partnerId && !other.partnerId && c.age >= 20 && other.age >= 20 && Math.abs(c.age - other.age) <= 14 && Math.random() < 0.14) {
+                  c.partnerId = other.id;
+                  other.partnerId = c.id;
+                  c.speech = `Cùng xây tổ ấm nhé ${other.name}! 💛`;
+                  other.speech = `Mình đồng ý! 💛`;
+                  c.speechTimer = 5;
+                  other.speechTimer = 5;
+                  addLog(`💛 ${c.name} và ${other.name} đã nên duyên vợ chồng giữa lời chúc phúc của mọi người!`, '💍');
+                  addMemory(c, `Kết đôi trọn đời cùng ${other.name}.`);
+                  addMemory(other, `Kết đôi trọn đời cùng ${c.name}.`);
+                } else {
+                  const phrases = world.weather === 'snow'
+                    ? ['Tuyết rơi đẹp quá, nhớ giữ ấm nhé!', 'Tối nay uống trà gừng ở Quảng Trường nha!']
+                    : world.weather === 'rain'
+                      ? ['Mưa này vườn rau xanh tốt lắm đây!', 'Che chung tán lá với mình nào!']
+                      : [`Hôm nay công việc ${c.job.toLowerCase()} thuận lợi chứ?`, 'Gió từ vịnh biển thổi vào mát thật đấy!'];
+                  c.speech = phrases[0];
+                  other.speech = phrases[1];
+                  c.speechTimer = 4.2;
+                  other.speechTimer = 4.2;
+                  addMemory(c, `Trò chuyện vui vẻ cùng ${other.name}.`);
+                }
+                break;
+              }
+            }
+          }
+        }
+
+        // Cập nhật hiệu ứng hạt
+        boatPhase += simDt * 0.6;
+        raindrops.forEach(r => {
+          r.y += r.speed * dt;
+          r.x -= r.speed * 0.18 * dt;
+          if (r.y > canvas.height) { r.y = -15; r.x = Math.random() * canvas.width; }
+        });
+
+        snowflakes.forEach(s => {
+          s.y += s.speedY * dt;
+          s.drift += dt * 1.8;
+          s.x += Math.sin(s.drift) * 22 * dt;
+          if (s.y > canvas.height) { s.y = -10; s.x = Math.random() * canvas.width; }
+        });
+
+        updateHeaderUI();
+      }
+
+      // Cập nhật thanh trạng thái trên cùng
+      function updateHeaderUI() {
+        document.getElementById('pillDay').textContent = `📅 Ngày ${world.day}`;
+        document.getElementById('pillSeason').textContent = `${world.seasonIcons[world.seasonIndex]} Mùa ${world.seasons[world.seasonIndex]}`;
+
+        const hh = String(Math.floor(world.minuteOfDay / 60) % 24).padStart(2, '0');
+        const mm = String(Math.floor(world.minuteOfDay % 60)).padStart(2, '0');
+        const h = (world.minuteOfDay / 60) % 24;
+        let period = 'Đêm sao';
+        let pIcon = '🌙';
+        if (h >= 5.5 && h < 11) { period = 'Sáng'; pIcon = '🌅'; }
+        else if (h >= 11 && h < 14.5) { period = 'Trưa'; pIcon = '☀️'; }
+        else if (h >= 14.5 && h < 18.5) { period = 'Chiều'; pIcon = '🌇'; }
+
+        document.getElementById('pillTime').textContent = `${pIcon} ${hh}:${mm} • ${period}`;
+        document.getElementById('pillPop').textContent = `👥 ${citizens.length} cư dân`;
+        document.getElementById('pillFood').textContent = `🌾 Kho: ${Math.floor(world.foodStock)}`;
+      }
+
+      // Tính màu bầu trời & độ sáng theo chu kỳ Ngày - Đêm
+      function getDaylightState() {
+        const h = (world.minuteOfDay / 60) % 24;
+        if (h >= 7 && h <= 16.5) {
+          return { skyTop: '#bfe6ff', skyBot: '#eaf7e6', nightAlpha: 0, sunsetAlpha: 0, isNight: false };
+        }
+        if (h > 16.5 && h <= 19) {
+          const t = (h - 16.5) / 2.5;
+          return { skyTop: '#f6ad55', skyBot: '#fbd38d', nightAlpha: t * 0.25, sunsetAlpha: 0.22, isNight: false };
+        }
+        if (h >= 5 && h < 7) {
+          const t = (7 - h) / 2;
+          return { skyTop: '#90cdf4', skyBot: '#fefcbf', nightAlpha: t * 0.28, sunsetAlpha: 0.14, isNight: false };
+        }
+        // Ban đêm dịu mắt (vẫn nhìn rõ mọi công trình & cư dân)
+        return { skyTop: '#1e324a', skyBot: '#29435c', nightAlpha: 0.36, sunsetAlpha: 0, isNight: true };
+      }
+
+      // Vẽ toàn bộ thế giới 2.5D Isometric
+      function render(nowSec) {
+        const w = canvas.width;
+        const h = canvas.height;
+        const light = getDaylightState();
+
+        // 1. Nền bầu trời & đại dương xa
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
+        skyGrad.addColorStop(0, light.skyTop);
+        skyGrad.addColorStop(1, light.skyBot);
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, w, h);
+
+        // Kích thước lưới 2.5D tự co giãn cân đối mọi màn hình
+        const tileW = Math.min(w / 18, h / 10.5);
+        const tileH = tileW * 0.5;
+        const originX = w * 0.46;
+        const originY = h * 0.14;
+
+        // 2. Vẽ vùng vịnh biển xanh ngọc ở phía Đông Nam
+        const seaTop = isoToScreen(14.5, 0, originX, originY, tileW, tileH);
+        const seaRight = isoToScreen(24, 0, originX, originY, tileW, tileH);
+        const seaBottom = isoToScreen(24, 22, originX, originY, tileW, tileH);
+        const seaLeft = isoToScreen(11.5, 22, originX, originY, tileW, tileH);
+
+        ctx.fillStyle = '#4fb3bf';
+        ctx.beginPath();
+        ctx.moveTo(seaTop.x, seaTop.y);
+        ctx.lineTo(seaRight.x, seaRight.y);
+        ctx.lineTo(seaBottom.x, seaBottom.y);
+        ctx.lineTo(seaLeft.x, seaLeft.y);
+        ctx.closePath();
+        ctx.fill();
+
+        // Sóng biển lăn tăn nhẹ nhàng
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 9; i++) {
+          const wy = seaTop.y + 80 + i * 55;
+          const wx = seaTop.x + 60 + Math.sin(nowSec * 1.6 + i) * 14 + (i % 3) * 45;
+          ctx.beginPath();
+          ctx.arc(wx, wy, 18, 0.15 * Math.PI, 0.85 * Math.PI);
+          ctx.stroke();
+        }
+
+        // 3. Thềm đất thung lũng xanh nổi khối 2.5D
+        const pT = isoToScreen(1, 1, originX, originY, tileW, tileH);
+        const pR = isoToScreen(16.5, 1, originX, originY, tileW, tileH);
+        const pB = isoToScreen(14.5, 17, originX, originY, tileW, tileH);
+        const pL = isoToScreen(1, 17, originX, originY, tileW, tileH);
+
+        // Cạnh bờ cát & đất 3D bên dưới đảo
+        ctx.fillStyle = '#c4a47c';
+        ctx.beginPath();
+        ctx.moveTo(pL.x, pL.y); ctx.lineTo(pB.x, pB.y);
+        ctx.lineTo(pB.x, pB.y + 22); ctx.lineTo(pL.x, pL.y + 22);
+        ctx.closePath(); ctx.fill();
+
+        ctx.fillStyle = '#e6cfa3'; // Bãi cát vàng ven biển
+        ctx.beginPath();
+        ctx.moveTo(pB.x, pB.y); ctx.lineTo(pR.x, pR.y);
+        ctx.lineTo(pR.x + 16, pR.y + 18); ctx.lineTo(pB.x + 16, pB.y + 18);
+        ctx.closePath(); ctx.fill();
+
+        // Mặt cỏ thung lũng (chuyển sắc theo mùa & tuyết phủ)
+        const baseGrass = world.seasonIndex === 2 ? '#c6d687' : (world.seasonIndex === 3 ? '#b8d4b8' : '#9ed685');
+        ctx.fillStyle = baseGrass;
+        ctx.beginPath();
+        ctx.moveTo(pT.x, pT.y); ctx.lineTo(pR.x, pR.y);
+        ctx.lineTo(pB.x, pB.y); ctx.lineTo(pL.x, pL.y);
+        ctx.closePath(); ctx.fill();
+
+        // Lớp tuyết phủ mặt đất mùa đông
+        if (world.snowCover > 0.05) {
+          ctx.fillStyle = `rgba(248, 252, 255, ${world.snowCover * 0.72})`;
+          ctx.fill();
+        }
+
+        // 4. Dòng sông xanh uốn lượn chảy từ núi ra vịnh biển
+        const r1 = isoToScreen(8.5, 1, originX, originY, tileW, tileH);
+        const r2 = isoToScreen(8.2, 6.2, originX, originY, tileW, tileH);
+        const r3 = isoToScreen(11.8, 10.5, originX, originY, tileW, tileH);
+        const r4 = isoToScreen(16.2, 12.2, originX, originY, tileW, tileH);
+
+        ctx.save();
+        ctx.strokeStyle = '#53bdd1';
+        ctx.lineWidth = tileW * 0.55;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(r1.x, r1.y);
+        ctx.bezierCurveTo(r2.x, r2.y, r3.x, r3.y, r4.x, r4.y);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#9be8f2';
+        ctx.lineWidth = tileW * 0.2;
+        ctx.stroke();
+        ctx.restore();
+
+        // Cầu gỗ bắc qua sông ở trung tâm
+        const bridgePos = isoToScreen(9.6, 8.2, originX, originY, tileW, tileH);
+        ctx.fillStyle = '#9c663b';
+        ctx.fillRect(bridgePos.x - 18, bridgePos.y - 8, 36, 16);
+
+        // Bến tàu gỗ & thuyền đánh cá nhỏ trên vịnh
+        const dockPos = isoToScreen(15.6, 9.8, originX, originY, tileW, tileH);
+        ctx.fillStyle = '#8b5a2b';
+        ctx.fillRect(dockPos.x, dockPos.y - 4, 34, 9);
+        const boatX = dockPos.x + 48 + Math.sin(boatPhase) * 14;
+        const boatY = dockPos.y + 12 + Math.cos(boatPhase * 0.8) * 10;
+        ctx.fillStyle = '#d97724';
+        ctx.beginPath();
+        ctx.ellipse(boatX, boatY, 13, 5, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(boatX, boatY - 2);
+        ctx.lineTo(boatX, boatY - 16);
+        ctx.lineTo(boatX + 10, boatY - 5);
+        ctx.closePath();
+        ctx.fill();
+
+        // 5. Lối đi mòn nối Quảng Trường với các khu vực
+        const plazaScreen = isoToScreen(9.8, 8.8, originX, originY, tileW, tileH);
+        ctx.strokeStyle = 'rgba(235, 224, 198, 0.85)';
+        ctx.lineWidth = 6;
+        landmarks.forEach(lm => {
+          if (lm.id === 'plaza') return;
+          const p = isoToScreen(lm.gx, lm.gy, originX, originY, tileW, tileH);
+          ctx.beginPath();
+          ctx.moveTo(plazaScreen.x, plazaScreen.y);
+          ctx.lineTo(p.x, p.y);
+          ctx.stroke();
+        });
+
+        // 6. Sắp xếp & vẽ công trình, cây xanh, cư dân theo chiều sâu 2.5D
+        const renderQueue = [];
+
+        landmarks.forEach(lm => {
+          const pos = isoToScreen(lm.gx, lm.gy, originX, originY, tileW, tileH);
+          renderQueue.push({
+            depth: pos.y,
+            draw: () => drawLandmark(lm, pos.x, pos.y, nowSec, light.isNight)
+          });
+        });
+
+        // Cây xanh trang trí quanh thung lũng
+        const trees = [
+          [2.5, 3.2], [3.2, 6.5], [7.2, 2.8], [13.5, 2.8], [2.4, 11.5], [8.5, 15.2], [14.2, 15.5], [12.5, 6.2]
+        ];
+        trees.forEach(([gx, gy], idx) => {
+          const pos = isoToScreen(gx, gy, originX, originY, tileW, tileH);
+          renderQueue.push({
+            depth: pos.y,
+            draw: () => drawTree(pos.x, pos.y, nowSec, idx)
+          });
+        });
+
+        citizens.forEach(cit => {
+          const pos = isoToScreen(cit.gx, cit.gy, originX, originY, tileW, tileH);
+          cit._screenX = pos.x;
+          cit._screenY = pos.y;
+          renderQueue.push({
+            depth: pos.y,
+            draw: () => drawCitizen(cit, pos.x, pos.y, nowSec)
+          });
+        });
+
+        renderQueue.sort((a, b) => a.depth - b.depth);
+        renderQueue.forEach(item => item.draw());
+
+        // 7. Lớp phủ ánh sáng hoàng hôn / ban đêm & đom đóm
+        if (light.sunsetAlpha > 0) {
+          ctx.fillStyle = `rgba(246, 173, 85, ${light.sunsetAlpha})`;
+          ctx.fillRect(0, 0, w, h);
+        }
+        if (light.nightAlpha > 0) {
+          ctx.fillStyle = `rgba(16, 28, 48, ${light.nightAlpha})`;
+          ctx.fillRect(0, 0, w, h);
+
+          // Đom đóm phát sáng dịu nhẹ ban đêm
+          fireflies.forEach((f, idx) => {
+            const p = isoToScreen(f.gx, f.gy, originX, originY, tileW, tileH);
+            const glow = 0.35 + 0.65 * Math.abs(Math.sin(nowSec * 2.2 + f.phase));
+            ctx.fillStyle = `rgba(217, 249, 157, ${glow})`;
+            ctx.beginPath();
+            ctx.arc(p.x + Math.sin(nowSec + idx) * 8, p.y + Math.cos(nowSec + idx) * 5, 2.3, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+
+        // 8. Hiệu ứng thời tiết Mưa hoặc Tuyết rơi
+        if (world.weather === 'rain') {
+          ctx.strokeStyle = 'rgba(179, 229, 252, 0.72)';
+          ctx.lineWidth = 1.4;
+          raindrops.forEach(r => {
+            ctx.beginPath();
+            ctx.moveTo(r.x, r.y);
+            ctx.lineTo(r.x - 2.5, r.y + r.len);
+            ctx.stroke();
+          });
+        } else if (world.weather === 'snow') {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+          snowflakes.forEach(s => {
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+
+        // 9. Bong bóng thoại trên đầu cư dân
+        citizens.forEach(cit => {
+          if (cit.speechTimer > 0 && cit.speech) {
+            drawSpeechBubble(cit._screenX, cit._screenY - 38, cit.speech);
+          }
+        });
+      }
+
+      function drawLandmark(lm, x, y, nowSec, isNight) {
+        ctx.save();
+        // Bóng đổ mềm
+        ctx.fillStyle = 'rgba(30, 50, 35, 0.16)';
+        ctx.beginPath();
+        ctx.ellipse(x, y + 6, 34, 17, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (lm.type === 'greenhouse') {
+          // Nhà kính vòm bán cầu Solarpunk
+          ctx.fillStyle = '#38a169';
+          ctx.beginPath();
+          ctx.ellipse(x, y + 2, 28, 14, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = 'rgba(224, 247, 250, 0.78)';
+          ctx.beginPath();
+          ctx.arc(x, y + 2, 26, Math.PI, 0);
+          ctx.fill();
+          ctx.strokeStyle = '#d69e2e';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        } else if (lm.type === 'lab') {
+          // Viện sáng chế + Tuabin gió quay
+          drawIsoHut(x, y, 28, 20, '#edf2f7', '#4299e1', isNight);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(x + 22, y + 2);
+          ctx.lineTo(x + 22, y - 34);
+          ctx.stroke();
+
+          ctx.save();
+          ctx.translate(x + 22, y - 34);
+          ctx.rotate(nowSec * 2.4);
+          ctx.fillStyle = '#ffffff';
+          for (let k = 0; k < 3; k++) {
+            ctx.rotate((Math.PI * 2) / 3);
+            ctx.fillRect(-1.5, -16, 3, 16);
+          }
+          ctx.restore();
+        } else if (lm.type === 'plaza') {
+          // Quảng trường lát đá tròn & giàn hoa trung tâm
+          ctx.fillStyle = '#f6e05e';
+          ctx.beginPath();
+          ctx.ellipse(x, y + 2, 34, 17, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#d69e2e';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.fillStyle = '#48bb78';
+          ctx.beginPath();
+          ctx.arc(x, y - 14, 14, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          drawIsoHut(x, y, 26, 18, '#f7fafc', lm.color, isNight);
+        }
+
+        // Tuyết phủ trên mái công trình
+        if (world.snowCover > 0.15) {
+          ctx.fillStyle = `rgba(255, 255, 255, ${world.snowCover * 0.9})`;
+          ctx.beginPath();
+          ctx.ellipse(x, y - 16, 20, 8, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Nhãn tên công trình
+        ctx.font = '600 10.5px sans-serif';
+        const tw = ctx.measureText(lm.name).width + 12;
+        ctx.fillStyle = 'rgba(255, 253, 247, 0.88)';
+        ctx.beginPath();
+        ctx.roundRect(x - tw / 2, y + 14, tw, 16, 8);
+        ctx.fill();
+        ctx.fillStyle = '#233329';
+        ctx.textAlign = 'center';
+        ctx.fillText(lm.name, x, y + 25.5);
+        ctx.restore();
+      }
+
+      function drawIsoHut(x, y, w, h, wallColor, roofColor, isNight) {
+        ctx.fillStyle = wallColor;
+        ctx.beginPath();
+        ctx.roundRect(x - w / 2, y - h, w, h, 5);
+        ctx.fill();
+        ctx.strokeStyle = '#cbd5e0';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Cửa sổ phát sáng vàng ban đêm
+        ctx.fillStyle = isNight ? '#fef08a' : '#bee3f8';
+        ctx.fillRect(x - 6, y - h + 6, 5, 5);
+        ctx.fillRect(x + 2, y - h + 6, 5, 5);
+
+        // Mái nhà xanh Solarpunk
+        ctx.fillStyle = roofColor;
+        ctx.beginPath();
+        ctx.moveTo(x - w / 2 - 4, y - h + 2);
+        ctx.lineTo(x, y - h - 12);
+        ctx.lineTo(x + w / 2 + 4, y - h + 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      function drawTree(x, y, nowSec, idx) {
+        const sway = Math.sin(nowSec * 1.6 + idx) * 1.5;
+        ctx.save();
+        ctx.fillStyle = '#7c5336';
+        ctx.fillRect(x - 2.5, y - 14, 5, 15);
+
+        const foliage = world.seasonIndex === 2 ? '#dd6b20' : (world.seasonIndex === 0 ? '#68d391' : '#38a169');
+        ctx.fillStyle = foliage;
+        ctx.beginPath();
+        ctx.arc(x + sway, y - 22, 13, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (world.snowCover > 0.2) {
+          ctx.fillStyle = `rgba(255,255,255,${world.snowCover * 0.85})`;
+          ctx.beginPath();
+          ctx.arc(x + sway, y - 26, 10, Math.PI, 0);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      function drawCitizen(cit, x, y, nowSec) {
+        const isSelected = cit.id === world.selectedCitizenId;
+        const scale = cit.stage === 'Trẻ em' ? 0.78 : 1.0;
+        const bob = Math.abs(Math.sin(nowSec * 6 + cit.id)) * 1.8;
+
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(scale, scale);
+
+        if (isSelected) {
+          ctx.strokeStyle = '#ecc94b';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.ellipse(0, 2, 13, 6.5, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Bóng dưới chân
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 7, 3.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Thân áo
+        ctx.fillStyle = cit.outfit;
+        ctx.beginPath();
+        ctx.roundRect(-5.5, -14 - bob, 11, 13, 5);
+        ctx.fill();
+
+        // Khăn quàng ấm mùa đông / tuyết
+        if (world.weather === 'snow' || world.seasonIndex === 3) {
+          ctx.fillStyle = '#f56565';
+          ctx.fillRect(-5.5, -14 - bob, 11, 3.5);
+        }
+
+        // Đầu
+        ctx.fillStyle = '#fbd38d';
+        ctx.beginPath();
+        ctx.arc(0, -19 - bob, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Tóc (bạc trắng nếu Cao tuổi)
+        ctx.fillStyle = cit.stage === 'Cao tuổi' ? '#edf2f7' : '#2d3748';
+        ctx.beginPath();
+        ctx.arc(0, -20.5 - bob, 5.6, Math.PI, 0);
+        ctx.fill();
+
+        // Dù lá xanh khi trời mưa
+        if (world.weather === 'rain') {
+          ctx.fillStyle = '#2f855a';
+          ctx.beginPath();
+          ctx.arc(0, -27 - bob, 11, Math.PI, 0);
+          ctx.fill();
+        }
+
+        // Tên cư dân
+        ctx.font = isSelected ? '700 10.5px sans-serif' : '500 9.5px sans-serif';
+        ctx.fillStyle = isSelected ? '#1a365d' : '#1c3526';
+        ctx.textAlign = 'center';
+        ctx.fillText(cit.name, 0, -30 - bob - (world.weather === 'rain' ? 6 : 0));
+
+        ctx.restore();
+      }
+
+      function drawSpeechBubble(x, y, text) {
+        ctx.save();
+        ctx.font = '500 11px sans-serif';
+        const w = Math.min(220, ctx.measureText(text).width + 16);
+        const bx = Math.max(10, Math.min(canvas.width - w - 10, x - w / 2));
+        const by = Math.max(10, y - 22);
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+        ctx.strokeStyle = '#68d391';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, w, 22, 10);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#1f3b2c';
+        ctx.textAlign = 'center';
+        ctx.fillText(text, bx + w / 2, by + 14.5);
+        ctx.restore();
+      }
+
+      // Render giao diện Ngăn kéo bên phải
+      const drawer = document.getElementById('rightDrawer');
+      const drawerContent = document.getElementById('drawerContent');
+
+      function renderDrawer() {
+        if (drawer.classList.contains('closed')) return;
+
+        if (world.activeTab === 'citizen') {
+          const cit = citizens.find(c => c.id === world.selectedCitizenId);
+          if (!cit) {
+            drawerContent.innerHTML = `
+              <div class="card">
+                <h3>Danh sách Cư Dân (${citizens.length})</h3>
+                <p style="font-size:11px;color:var(--text-muted);margin-bottom:8px;">Bấm vào cư dân trên bản đồ hoặc chọn bên dưới:</p>
+                ${citizens.map(c => `
+                  <div class="citizen-chip" data-select-cit="${c.id}">
+                    <span><b>${c.name}</b> • ${c.age}t (${c.stage})</span>
+                    <span style="color:var(--accent-green);font-weight:600;">${c.job}</span>
+                  </div>
+                `).join('')}
+              </div>
+            `;
+            drawerContent.querySelectorAll('[data-select-cit]').forEach(el => {
+              el.addEventListener('click', () => {
+                world.selectedCitizenId = Number(el.dataset.selectCit);
+                renderDrawer();
+              });
+            });
+            return;
+          }
+
+          const partner = cit.partnerId ? citizens.find(p => p.id === cit.partnerId) : null;
+          drawerContent.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <button id="btnBackList" style="font-size:11px;padding:4px 8px;">← Tất cả cư dân</button>
+              <span class="tag-pill">${cit.stage} • ${cit.age} tuổi</span>
+            </div>
+            <div class="card">
+              <h3>${cit.name} ${cit.isSick ? '🤒' : '🌿'}</h3>
+              <div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">
+                Nghề nghiệp: <b>${cit.job}</b> • Tính cách: ${cit.personality}
+              </div>
+              <div style="font-size:12px;margin-bottom:4px;">📍 ${cit.activity}</div>
+              ${partner ? `<div style="font-size:12px;color:#b7791f;">💛 Bạn đời: <b>${partner.name}</b></div>` : ''}
+              ${cit.parents.length ? `<div style="font-size:12px;color:var(--text-muted);">👨‍👩‍👧 Cha mẹ: ${cit.parents.join(' & ')}</div>` : ''}
+
+              <div class="stat-row"><span>Tâm trạng</span><div class="bar-bg"><div class="bar-fill" style="width:${cit.mood}%;background:#ecc94b;"></div></div></div>
+              <div class="stat-row"><span>Sức khỏe</span><div class="bar-bg"><div class="bar-fill" style="width:${cit.health}%;background:#48bb78;"></div></div></div>
+              <div class="stat-row"><span>Độ no</span><div class="bar-bg"><div class="bar-fill" style="width:${cit.hunger}%;background:#4299e1;"></div></div></div>
+
+              <form class="whisper-box" id="whisperForm">
+                <input type="text" id="whisperInput" placeholder="Thì thầm ý nghĩ cho ${cit.name}..." />
+                <button type="submit" class="active">Gửi</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h3>📜 Ký ức & Trải nghiệm</h3>
+              ${cit.memories.map(m => `<div class="list-item">• ${m}</div>`).join('')}
+            </div>
+          `;
+
+          document.getElementById('btnBackList').addEventListener('click', () => {
+            world.selectedCitizenId = null;
+            renderDrawer();
+          });
+
+          document.getElementById('whisperForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const inp = document.getElementById('whisperInput');
+            const msg = inp.value.trim();
+            if (!msg) return;
+            cit.speech = `Mình vừa nghĩ tới: "${msg}"`;
+            cit.speechTimer = 5;
+            cit.mood = Math.min(100, cit.mood + 6);
+            addMemory(cit, `Nhận được lời thì thầm ấm áp: "${msg}"`);
+            addLog(`✨ ${cit.name} khẽ mỉm cười khi nghe lời thì thầm: "${msg}"`, '💭');
+            inp.value = '';
+            renderDrawer();
+          });
+        } else if (world.activeTab === 'society') {
+          drawerContent.innerHTML = `
+            <div class="card">
+              <h3>🗳️ Hội Đồng Dân Chủ Tự Quản</h3>
+              <p style="font-size:12px;line-height:1.45;">Nghị quyết hiện hành: <b>"${world.activeLaw}"</b></p>
+              <div style="margin-top:6px;font-size:11px;color:var(--accent-green);">Chỉ số hòa điệu cộng đồng: <b>${world.harmony}%</b></div>
+            </div>
+            <div class="card">
+              <h3>💡 Viện Sáng Chế & Phát Minh (${Math.floor(world.knowledgePoints)} điểm tri thức)</h3>
+              ${world.inventions.map(inv => `
+                <div class="list-item" style="border-left:3px solid ${inv.unlocked ? '#38a169' : '#cbd5e0'};">
+                  <div style="font-weight:700;">${inv.unlocked ? '✅' : '🔬'} ${inv.name}</div>
+                  <div style="font-size:11px;color:var(--text-muted);">${inv.desc} (${inv.unlocked ? 'Đã ứng dụng' : `Cần ${inv.cost} tri thức`})</div>
+                </div>
+              `).join('')}
+            </div>
+          `;
+        } else {
+          drawerContent.innerHTML = `
+            <div class="card">
+              <h3>📖 Nhật Ký Đời Sống Thung Lũng</h3>
+              ${world.logs.map(l => `
+                <div class="list-item">
+                  <div style="font-size:10px;color:var(--text-muted);">${l.time}</div>
+                  <div>${l.icon} ${l.text}</div>
+                </div>
+              `).join('')}
+            </div>
+          `;
+        }
+      }
+
+      // Sự kiện UI & tương tác Canvas
+      document.getElementById('drawerToggle').addEventListener('click', () => {
+        drawer.classList.remove('closed');
+        renderDrawer();
+      });
+
+      document.getElementById('closeDrawer').addEventListener('click', () => {
+        drawer.classList.add('closed');
+      });
+
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          world.activeTab = btn.dataset.tab;
+          renderDrawer();
+        });
+      });
+
+      document.querySelectorAll('.weather-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.weather-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          world.weather = btn.dataset.weather;
+          const label = world.weather === 'rain' ? 'Mưa rào tưới mát' : (world.weather === 'snow' ? 'Tuyết rơi phủ trắng' : 'Nắng ấm chan hòa');
+          addLog(`Thời tiết chuyển sang: ${label}.`, world.weather === 'rain' ? '🌧️' : (world.weather === 'snow' ? '❄️' : '☀️'));
+        });
+      });
+
+      document.getElementById('btnToggleDayNight').addEventListener('click', () => {
+        const h = (world.minuteOfDay / 60) % 24;
+        world.minuteOfDay = (h >= 7 && h < 19) ? 21 * 60 + 15 : 9 * 60;
+        updateHeaderUI();
+      });
+
+      document.querySelectorAll('.speed-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.speed-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          world.speed = Number(btn.dataset.speed);
+        });
+      });
+
+      canvas.addEventListener('click', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+
+        let clickedCit = null;
+        let minDist = 26;
+        citizens.forEach(c => {
+          const d = Math.hypot((c._screenX || 0) - cx, ((c._screenY || 0) - 12) - cy);
+          if (d < minDist) {
+            minDist = d;
+            clickedCit = c;
+          }
+        });
+
+        if (clickedCit) {
+          world.selectedCitizenId = clickedCit.id;
+          world.activeTab = 'citizen';
+          document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === 'citizen'));
+          drawer.classList.remove('closed');
+          renderDrawer();
+        }
+      });
+
+      function resize() {
+        canvas.width = canvas.parentElement.clientWidth;
+        canvas.height = canvas.parentElement.clientHeight;
+      }
+      window.addEventListener('resize', resize);
+
+      let lastTime = performance.now();
+      let drawerRefreshAccum = 0;
+
+      function loop(now) {
+        const dt = Math.min(0.1, (now - lastTime) / 1000);
+        lastTime = now;
+
+        updateSimulation(dt);
+        render(now / 1000);
+
+        drawerRefreshAccum += dt;
+        if (drawerRefreshAccum > 1.2 && !drawer.classList.contains('closed')) {
+          drawerRefreshAccum = 0;
+          renderDrawer();
+        }
+
+        requestAnimationFrame(loop);
+      }
+
+      window.onload = () => {
+        resize();
+        updateHeaderUI();
+        requestAnimationFrame(loop);
+      };
+    })();
+  </script>
+</body>
+</html>
