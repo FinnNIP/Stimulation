@@ -13,11 +13,26 @@ import {
   buildCitizenRig,
   buildLandmarkModel,
   CitizenRig,
+  getSharedOverheadEmotionMaterials,
 } from './architecturalModels';
 import { Civilization3DController, createCivilization3D } from './civilizationModels';
 import { createValleyTextures, ValleyTextures } from './proceduralTextures';
+import {
+  createTransportSystem,
+  distanceToRoadXZ,
+  isInsideTransportHub,
+  ROAD_BRIDGE_CENTER,
+  TransportSystemController,
+} from './transportSystem';
 
-export type CameraPreset = 'overview' | 'plaza' | 'bay' | 'spaceport' | 'follow';
+export type CameraPreset =
+  | 'overview'
+  | 'plaza'
+  | 'bay'
+  | 'airport'
+  | 'harbor'
+  | 'spaceport'
+  | 'follow';
 
 export interface SelectedCitizenOverlayFrame {
   visible: boolean;
@@ -40,6 +55,8 @@ export interface ValleySceneCallbacks {
 // Convert grid coordinates (0..18, 0..18) to 3D world coordinates centered around (0, 0)
 const GRID_CENTER = 9.0;
 const GRID_SCALE = 2.35;
+const _hairBaseColor = new THREE.Color();
+const _hairSilverColor = new THREE.Color(0xe6ecf2);
 
 // Pre-sampled river centerline in world XZ for smoothly carving the riverbed into the terrain
 const RIVER_CONTROL_WORLD: Array<[number, number]> = [
@@ -76,15 +93,29 @@ function distanceToRiverXZ(wx: number, wz: number): number {
 }
 
 function baseTerrainHeightAt(wx: number, wz: number): number {
-  const distFromCenter = Math.hypot(wx + 2.0, wz - 0.5);
-  // Gentle valley plateau sloping into coastal bay on +X/+Z
-  const bayFactor = Math.max(0, (wx + wz * 0.45 - 12.5) / 8.5);
-  const edgeDrop = Math.max(0, (distFromCenter - 19.5) / 6.5);
+  const distFromCenter = Math.hypot(wx + 1.0, wz - 0.5);
+  // Spacious valley island plateau (radius ~25.2u) with eastern turquoise bay & south-west airport peninsula
+  const bayFactor = Math.max(0, (wx + wz * 0.34 - 20.5) / 8.5);
+  const edgeDrop = Math.max(0, (distFromCenter - 25.0) / 7.2);
   const hills =
-    Math.sin(wx * 0.14) * Math.cos(wz * 0.13) * 0.36 +
-    Math.max(0, (-wx - wz - 10) * 0.085);
-  const h = 0.68 + hills - bayFactor * 1.45 - edgeDrop * 1.62;
-  return Math.max(-0.55, Math.min(2.65, h));
+    Math.sin(wx * 0.12) * Math.cos(wz * 0.11) * 0.34 +
+    Math.max(0, (-wx - wz - 14) * 0.075);
+  let h = 0.72 + hills - bayFactor * 1.48 - edgeDrop * 1.65;
+
+  // Dedicated smooth coastal peninsula shelf supporting the South-West Airport & Connector Avenue
+  const apDx = Math.abs(wx - -4.0);
+  const apDz = wz - 31.5;
+  if (apDx < 22.5 && apDz > -13.5 && apDz < 12.5) {
+    const fx = THREE.MathUtils.clamp(1 - Math.max(0, apDx - 17.5) / 5.0, 0, 1);
+    const fz =
+      apDz < 0
+        ? THREE.MathUtils.clamp(1 - Math.max(0, -apDz - 8.5) / 5.0, 0, 1)
+        : THREE.MathUtils.clamp(1 - Math.max(0, apDz - 8.2) / 4.3, 0, 1);
+    const shelf = fx * fz;
+    const smoothShelf = shelf * shelf * (3 - 2 * shelf);
+    h = Math.max(h, THREE.MathUtils.lerp(h, 0.76, smoothShelf));
+  }
+  return Math.max(-0.85, Math.min(2.75, h));
 }
 
 export function gridToWorld(gx: number, gy: number, out: THREE.Vector3): THREE.Vector3 {
@@ -559,7 +590,8 @@ export class ValleySceneController {
     uWindStrength: { value: 0.095 },
   };
   private riverMat!: THREE.MeshStandardMaterial;
-  private sailboat!: THREE.Group;
+  private sailboat: THREE.Group | null = null;
+  private citizenWorldPositions: Array<{ x: number; z: number }> = [];
 
   // Multi-layered Instanced Forest
   private broadleafInstanced!: THREE.InstancedMesh;
@@ -637,6 +669,44 @@ export class ValleySceneController {
   private fireflyPoints!: THREE.Points;
   private starPoints!: THREE.Points;
 
+  // Celebratory 3D Fireworks system (zero per-frame GC allocations)
+  private fireworkSparkPoints!: THREE.Points;
+  private fireworkRocketPoints!: THREE.Points;
+  private fireworkFlashLight!: THREE.PointLight;
+  private readonly fwMaxSparks = 840;
+  private readonly fwMaxRockets = 10;
+  private fwSparkPos!: Float32Array;
+  private fwSparkVel!: Float32Array;
+  private fwSparkCol!: Float32Array;
+  private fwSparkBaseCol!: Float32Array;
+  private fwSparkLife!: Float32Array;
+  private fwSparkMaxLife!: Float32Array;
+  private fwSparkDrag!: Float32Array;
+  private fwSparkCursor = 0;
+  private fwRocketPos!: Float32Array;
+  private fwRocketVel!: Float32Array;
+  private fwRocketCol!: Float32Array;
+  private fwRocketTargetY!: Float32Array;
+  private fwRocketActive!: Uint8Array;
+  private fwRocketPalette!: Uint8Array;
+  private fwRocketTrailAccum!: Float32Array;
+  private fwPlazaOrigin = new THREE.Vector3(0, 0, 0);
+  private lastFireworksBurstSeq = 0;
+  private fwNextLaunchIn = 0;
+  private fwFlashIntensity = 0;
+
+  // Living Citizen Activity Micro-FX Particle Pool (splashes, watering droplets, sparks, steam, music, dust — zero GC)
+  private activityFxPoints!: THREE.Points;
+  private readonly actFxMax = 360;
+  private actFxPos!: Float32Array;
+  private actFxVel!: Float32Array;
+  private actFxCol!: Float32Array;
+  private actFxBaseCol!: Float32Array;
+  private actFxLife!: Float32Array;
+  private actFxMaxLife!: Float32Array;
+  private actFxGravity!: Float32Array;
+  private actFxCursor = 0;
+
   // Dirty-state caches to eliminate unnecessary per-frame GPU buffer/uniform updates
   private lastSeasonIndex = -1;
   private lastSnowCover = -1;
@@ -646,6 +716,7 @@ export class ValleySceneController {
 
   private buildCtx!: ArchitecturalBuildContext;
   private civilization3D!: Civilization3DController;
+  private transportSystem!: TransportSystemController;
   private citizenRigs = new Map<number, CitizenRig>();
   private companionPets = new Map<number, CompanionPetRig>();
   private hitProxies: THREE.Object3D[] = [];
@@ -721,7 +792,7 @@ export class ValleySceneController {
     this.controls.maxPolarAngle = Math.PI * 0.46;
     this.controls.minPolarAngle = 0.22;
     this.controls.minDistance = 4.6;
-    this.controls.maxDistance = 64;
+    this.controls.maxDistance = 86;
     this.controls.target.set(0, 1.2, 0);
     this.controls.update();
 
@@ -775,6 +846,14 @@ export class ValleySceneController {
     this.buildSolarpunkResidences();
     this.civilization3D = createCivilization3D(groundHeightAt);
     this.scene.add(this.civilization3D.root);
+    this.transportSystem = createTransportSystem({
+      groundHeightAt,
+      distanceToRiverXZ,
+      softGlowTex: this.textures.softGlowTex,
+      maxAniso: Math.min(8, this.renderer.capabilities.getMaxAnisotropy()),
+      castShadow: !this.isSoftwareGl,
+    });
+    this.scene.add(this.transportSystem.root);
     this.buildInstancedForestAndMeadow();
     this.buildLivingCreaturesAndClouds();
     this.buildValleyAnimals();
@@ -980,9 +1059,9 @@ export class ValleySceneController {
   }
 
   private buildTerrainAndOcean() {
-    // Smooth undulating island terrain with carved natural riverbed (64x64 for crisp stream banks!)
-    const segs = this.isSoftwareGl ? 48 : 64;
-    const geo = new THREE.PlaneGeometry(66, 66, segs, segs);
+    // Spacious undulating island terrain with carved natural riverbed & coastal peninsula
+    const segs = this.isSoftwareGl ? 56 : 84;
+    const geo = new THREE.PlaneGeometry(108, 108, segs, segs);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
@@ -994,14 +1073,14 @@ export class ValleySceneController {
       pos.setY(i, y);
 
       const rDist = distanceToRiverXZ(x, z);
-      if (y < 0.17) {
+      if (y < 0.18) {
         // Warm golden coastal beach sand
         _color.setHex(0xebd2a0);
       } else if (rDist < 1.85 && y < 0.72) {
         // Soft mossy riverbed pebbles & sand bank
         const t = Math.max(0, Math.min(1, (1.85 - rDist) / 1.1));
         _color.setHex(0x88c764).lerp(new THREE.Color(0xcab98c), t * 0.72);
-      } else if (y > 1.48) {
+      } else if (y > 1.52) {
         // Lush emerald forest hillside
         _color.setHex(0x63a654);
       } else {
@@ -1028,17 +1107,18 @@ export class ValleySceneController {
     terrain.receiveShadow = true;
     this.scene.add(terrain);
 
-    // Expansive turquoise coastal ocean with animated shimmer & gentle shoreline foam!
-    const oceanGeo = new THREE.PlaneGeometry(250, 250, 1, 1);
+    // REAL 3D ANIMATED OCEAN SURFACE (Subdivided 96x96 Gerstner-style rolling swells synced with boat physics!)
+    const oceanSegs = this.isSoftwareGl ? 56 : 96;
+    const oceanGeo = new THREE.PlaneGeometry(280, 280, oceanSegs, oceanSegs);
     oceanGeo.rotateX(-Math.PI / 2);
     const oceanMat = new THREE.MeshStandardMaterial({
       color: 0x2ba9c4,
       bumpMap: this.textures.waterBump,
-      bumpScale: 0.16,
-      roughness: 0.22,
-      metalness: 0.28,
+      bumpScale: 0.22,
+      roughness: 0.18,
+      metalness: 0.32,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.95,
     });
 
     const oceanUniforms = this.oceanShaderUniforms;
@@ -1047,49 +1127,83 @@ export class ValleySceneController {
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          `#include <common>\nvarying vec3 vOceanWorldPos;`
+          `#include <common>
+          uniform float uTime;
+          varying vec3 vOceanWorldPos;
+          varying float vWaveCrest;
+          float sampleOceanWave(vec2 xz, float t) {
+            float d = length(xz + vec2(1.5, -1.5));
+            float openFactor = clamp((d - 19.0) / 8.5, 0.28, 1.0);
+            float w1 = sin(xz.x * 0.24 + xz.y * 0.14 + t * 1.45) * 0.135;
+            float w2 = sin(xz.x * -0.15 + xz.y * 0.31 - t * 1.12) * 0.085;
+            float w3 = cos(xz.x * 0.42 - xz.y * 0.28 + t * 2.05) * 0.042;
+            return (w1 + w2 + w3) * openFactor;
+          }`
+        )
+        .replace(
+          '#include <beginnormal_vertex>',
+          `#include <beginnormal_vertex>
+          vec3 wPosN = (modelMatrix * vec4(position, 1.0)).xyz;
+          float hC = sampleOceanWave(wPosN.xz, uTime);
+          float hX = sampleOceanWave(wPosN.xz + vec2(0.55, 0.0), uTime);
+          float hZ = sampleOceanWave(wPosN.xz + vec2(0.0, 0.55), uTime);
+          objectNormal = normalize(vec3((hC - hX) * 2.3, 1.0, (hC - hZ) * 2.3));`
         )
         .replace(
           '#include <begin_vertex>',
-          `#include <begin_vertex>\nvOceanWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+          `#include <begin_vertex>
+          vec3 wPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          float waveDisp = sampleOceanWave(wPos.xz, uTime);
+          transformed.y += waveDisp;
+          vOceanWorldPos = vec3(wPos.x, wPos.y + waveDisp, wPos.z);
+          vWaveCrest = waveDisp;`
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          `#include <common>\nuniform float uTime;\nvarying vec3 vOceanWorldPos;`
+          `#include <common>
+          uniform float uTime;
+          varying vec3 vOceanWorldPos;
+          varying float vWaveCrest;`
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-          // Smooth turquoise lagoon gradient near island -> deep azure ocean further out
-          float dist = length(vOceanWorldPos.xz + vec2(2.0, -0.5));
-          float shallow = 1.0 - smoothstep(14.0, 42.0, dist);
-          vec3 deepCol = vec3(0.08, 0.36, 0.56);
-          vec3 aquaCol = vec3(0.24, 0.78, 0.84);
+          // Smooth turquoise lagoon gradient near expanded island -> deep sapphire ocean further out
+          float dist = length(vOceanWorldPos.xz + vec2(1.5, -1.5));
+          float shallow = 1.0 - smoothstep(20.0, 52.0, dist);
+          vec3 deepCol = vec3(0.07, 0.34, 0.56);
+          vec3 aquaCol = vec3(0.22, 0.78, 0.85);
           diffuseColor.rgb = mix(deepCol, aquaCol, shallow);
 
-          // Gentle animated sparkle ripples + sunlit caustic shimmer
-          float waveA = sin(vOceanWorldPos.x * 0.42 + uTime * 1.1 + cos(vOceanWorldPos.z * 0.35));
-          float waveB = cos(vOceanWorldPos.z * 0.52 - uTime * 0.85 + vOceanWorldPos.x * 0.2);
-          float sparkle = smoothstep(0.68, 0.98, waveA * waveB);
-          diffuseColor.rgb += vec3(0.26, 0.34, 0.36) * sparkle * (0.45 + 0.55 * shallow);
+          // Sunlit wave crest brightening & crisp rolling whitecaps on higher swells
+          float crestHighlight = smoothstep(0.03, 0.18, vWaveCrest);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.55, 0.90, 0.96), crestHighlight * 0.38);
+          float whitecap = smoothstep(0.14, 0.23, vWaveCrest);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.95, 0.99, 1.0), whitecap * 0.58);
 
-          // Soft pulsing coastal foam band around the island edge
-          float foamBand = smoothstep(23.5, 19.2, dist) * smoothstep(15.2, 18.8, dist);
-          float foamWave = 0.55 + 0.45 * sin(dist * 2.4 - uTime * 2.0 + waveA * 1.8);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.98, 1.0), foamBand * foamWave * 0.42);
+          // Animated caustic sparkle ripples across moving swells
+          float waveA = sin(vOceanWorldPos.x * 0.45 + uTime * 1.35 + cos(vOceanWorldPos.z * 0.38));
+          float waveB = cos(vOceanWorldPos.z * 0.56 - uTime * 0.95 + vOceanWorldPos.x * 0.22);
+          float sparkle = smoothstep(0.68, 0.98, waveA * waveB);
+          diffuseColor.rgb += vec3(0.26, 0.34, 0.38) * sparkle * (0.45 + 0.55 * shallow);
+
+          // Pulsing coastal surf foam band around expanded shoreline
+          float foamBand = smoothstep(30.0, 25.0, dist) * smoothstep(20.8, 24.6, dist);
+          float foamWave = 0.55 + 0.45 * sin(dist * 2.2 - uTime * 2.2 + waveA * 1.8);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.94, 0.99, 1.0), foamBand * foamWave * 0.44);
           `
         );
     };
 
     this.waterMesh = new THREE.Mesh(oceanGeo, oceanMat);
-    this.waterMesh.position.y = 0.03;
+    this.waterMesh.position.y = 0.04;
     this.waterMesh.receiveShadow = true;
     this.scene.add(this.waterMesh);
   }
 
   private buildDistantMountains() {
-    // Layered storybook snow-dusted mountain range framing the northern/western horizon
+    // Layered storybook snow-dusted mountain range framing the expanded northern/western horizon
     const mountMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.94,
@@ -1097,36 +1211,32 @@ export class ValleySceneController {
       flatShading: true,
     });
     const peaks: Array<[number, number, number, number]> = [
-      [-48, -32, 17, 17],
-      [-28, -45, 22, 22],
-      [-5, -50, 18, 16],
-      [18, -46, 20, 18],
-      [38, -38, 16, 13],
-      [-52, -10, 16, 14],
-      [-46, 16, 14, 11],
+      [-62, -42, 20, 20],
+      [-36, -58, 26, 25],
+      [-6, -64, 22, 19],
+      [24, -58, 24, 21],
+      [48, -48, 19, 16],
+      [-66, -12, 20, 17],
+      [-58, 20, 18, 14],
     ];
     peaks.forEach(([x, z, r, h], idx) => {
       const g = new THREE.ConeGeometry(r, h, 8, 3);
       const pos = g.attributes.position;
       const cols = new Float32Array(pos.count * 3);
       for (let i = 0; i < pos.count; i++) {
-        // Subtle organic ridge crinkles
         const px = pos.getX(i);
         const py = pos.getY(i);
         const pz = pos.getZ(i);
-        const hNorm = (py + h * 0.5) / h; // 0 = base, 1 = summit
+        const hNorm = (py + h * 0.5) / h;
         const jitter = (1 - hNorm) * Math.sin(px * 0.6 + pz * 0.5 + idx) * 0.9;
         pos.setX(i, px + jitter * 0.45);
         pos.setZ(i, pz - jitter * 0.45);
 
         if (hNorm > 0.74) {
-          // Soft snow-dusted sunlit summit
           _color.setHex(0xeaf4f8);
         } else if (hNorm > 0.44) {
-          // Misty pine-slate mid-slope
           _color.setHex(0x528078);
         } else {
-          // Lush deep forest foothill
           _color.setHex(0x3f755d);
         }
         cols[i * 3] = _color.r;
@@ -1275,81 +1385,6 @@ export class ValleySceneController {
     bridge.position.set(bPos.x, bPos.y + 0.14, bPos.z);
     bridge.rotation.y = -0.35;
     this.scene.add(bridge);
-
-    // 4. Wooden fishing pier with lantern post & coiled rope crates on the eastern bay
-    const pier = new THREE.Group();
-    const pierDeck = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.18, 1.38), woodMat);
-    pierDeck.position.set(1.5, 0.34, 0);
-    pierDeck.castShadow = true;
-    pier.add(pierDeck);
-    for (const px of [0.2, 1.5, 2.9]) {
-      for (const pz of [-0.55, 0.55]) {
-        const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 1.15, 6), woodMat);
-        piling.position.set(px, 0.0, pz);
-        pier.add(piling);
-      }
-    }
-    const pierPost = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 1.4, 6), woodMat);
-    pierPost.position.set(3.25, 1.0, 0.55);
-    const pierOrb = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), bridgeLanternMat);
-    pierOrb.position.set(3.25, 1.72, 0.55);
-    pier.add(pierPost, pierOrb);
-
-    const pierPos = gridToWorld(15.6, 9.6, new THREE.Vector3());
-    pier.position.set(pierPos.x, 0.04, pierPos.z);
-    pier.rotation.y = 0.25;
-    this.scene.add(pier);
-
-    // 5. Joyful painted wooden sailboat with coral pennant gliding gently in the bay
-    this.sailboat = new THREE.Group();
-    const hull = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.58, 0.36, 2.05, 10),
-      new THREE.MeshStandardMaterial({ color: 0xd96b38, roughness: 0.72 })
-    );
-    hull.rotation.z = Math.PI / 2;
-    hull.scale.set(0.55, 1, 0.82);
-    hull.position.y = 0.2;
-    hull.castShadow = true;
-    this.sailboat.add(hull);
-
-    const trim = new THREE.Mesh(
-      new THREE.BoxGeometry(1.75, 0.08, 0.78),
-      new THREE.MeshStandardMaterial({ color: 0xfff4df, roughness: 0.78 })
-    );
-    trim.position.y = 0.42;
-    this.sailboat.add(trim);
-
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.055, 2.35, 6), woodMat);
-    mast.position.y = 1.25;
-    this.sailboat.add(mast);
-
-    const sailShape = new THREE.Shape();
-    sailShape.moveTo(0, 0);
-    sailShape.lineTo(1.25, 0.25);
-    sailShape.lineTo(0, 1.78);
-    sailShape.closePath();
-    const sail = new THREE.Mesh(
-      new THREE.ShapeGeometry(sailShape),
-      new THREE.MeshStandardMaterial({
-        color: 0xfffaf0,
-        roughness: 0.78,
-        side: THREE.DoubleSide,
-      })
-    );
-    sail.position.set(0.04, 0.52, 0);
-    this.sailboat.add(sail);
-
-    const pennant = new THREE.Mesh(
-      new THREE.ConeGeometry(0.12, 0.36, 3),
-      new THREE.MeshStandardMaterial({ color: 0xff6b6b, roughness: 0.72 })
-    );
-    pennant.rotation.z = -Math.PI / 2;
-    pennant.position.set(0.18, 2.36, 0);
-    this.sailboat.add(pennant);
-
-    const boatOrigin = gridToWorld(17.8, 10.6, new THREE.Vector3());
-    this.sailboat.position.set(boatOrigin.x, 0.08, boatOrigin.z);
-    this.scene.add(this.sailboat);
   }
 
   private buildPathways() {
@@ -2117,7 +2152,13 @@ export class ValleySceneController {
       const wx = (gx - GRID_CENTER) * GRID_SCALE;
       const wz = (gy - GRID_CENTER) * GRID_SCALE;
       const y = groundHeightAt(wx, wz);
-      if (y < 0.28 || distanceToRiverXZ(wx, wz) < 1.9) continue;
+      if (
+        y < 0.28 ||
+        distanceToRiverXZ(wx, wz) < 1.9 ||
+        distanceToRoadXZ(wx, wz) < 3.8 ||
+        isInsideTransportHub(wx, wz, 3.8)
+      )
+        continue;
 
       const nearLandmark = LANDMARKS.some(
         (lm) => Math.hypot(lm.gx - gx, lm.gy - gy) < 2.35
@@ -2238,7 +2279,13 @@ export class ValleySceneController {
       const wx = (gx - GRID_CENTER) * GRID_SCALE;
       const wz = (gy - GRID_CENTER) * GRID_SCALE;
       const y = groundHeightAt(wx, wz);
-      if (y < 0.26 || distanceToRiverXZ(wx, wz) < 1.3) continue;
+      if (
+        y < 0.26 ||
+        distanceToRiverXZ(wx, wz) < 1.3 ||
+        distanceToRoadXZ(wx, wz) < 2.9 ||
+        isInsideTransportHub(wx, wz, 2.5)
+      )
+        continue;
       const insideBuilding = LANDMARKS.some((lm) => Math.hypot(lm.gx - gx, lm.gy - gy) < 1.55);
       if (insideBuilding) continue;
       flowerPositions.push([wx, y, wz, 0.75 + rng() * 0.65]);
@@ -2289,13 +2336,19 @@ export class ValleySceneController {
     applyFoliageWindShader(tuftMat, this.windUniforms, 0.0, 1.15);
 
     const tuftCoords: Array<[number, number, number, number]> = [];
-    for (let t = 0; t < 500 && tuftCoords.length < 240; t++) {
+    for (let t = 0; t < 560 && tuftCoords.length < 240; t++) {
       const gx = 1.4 + rng() * 15.2;
       const gy = 1.4 + rng() * 15.2;
       const wx = (gx - GRID_CENTER) * GRID_SCALE;
       const wz = (gy - GRID_CENTER) * GRID_SCALE;
       const y = groundHeightAt(wx, wz);
-      if (y < 0.22 || distanceToRiverXZ(wx, wz) < 1.1) continue;
+      if (
+        y < 0.22 ||
+        distanceToRiverXZ(wx, wz) < 1.1 ||
+        distanceToRoadXZ(wx, wz) < 3.1 ||
+        isInsideTransportHub(wx, wz, 2.8)
+      )
+        continue;
       if (LANDMARKS.some((lm) => Math.hypot(lm.gx - gx, lm.gy - gy) < 1.65)) continue;
       tuftCoords.push([wx, y, wz, 0.75 + rng() * 0.65]);
     }
@@ -2312,7 +2365,7 @@ export class ValleySceneController {
     if (tuftInst.instanceColor) tuftInst.instanceColor.needsUpdate = true;
     this.scene.add(tuftInst);
 
-    // 4. Stylized Mossy Boulders & Smooth Riverbank Pebbles (60 instanced stones!)
+    // 4. Stylized Mossy Boulders & Smooth Riverbank Pebbles (strictly CLEAR of roads, runway & harbor!)
     const rockGeo = new THREE.DodecahedronGeometry(0.46, 0);
     const rockMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -2320,24 +2373,26 @@ export class ValleySceneController {
       flatShading: true,
     });
     const rockItems: Array<[number, number, number, number, number, number]> = [];
-    // Place river pebbles right along both banks
+    // Place river pebbles right along both banks — never on road asphalt or bridge deck!
     for (let i = 2; i < RIVER_SAMPLES.length - 3; i += 2) {
       const [rx, rz] = RIVER_SAMPLES[i];
       const sideSign = i % 4 === 0 ? 1 : -1;
       const px = rx + sideSign * (1.2 + rng() * 0.65);
       const pz = rz + (rng() - 0.5) * 0.8;
+      if (distanceToRoadXZ(px, pz) < 3.6 || isInsideTransportHub(px, pz, 3.8)) continue;
       const py = groundHeightAt(px, pz);
       rockItems.push([px, py, pz, 0.55 + rng() * 0.5, 0.35 + rng() * 0.35, 0.55 + rng() * 0.5]);
     }
-    // Scenic coastal & hillside boulders
-    for (let k = 0; k < 34; k++) {
+    // Scenic coastal & hillside boulders — strictly OUTSIDE roads, airport peninsula, harbor & buildings!
+    for (let k = 0; k < 44; k++) {
       const ang = rng() * Math.PI * 2;
-      const rad = 14.5 + rng() * 6.5;
+      const rad = 16.0 + rng() * 8.5;
       const px = Math.cos(ang) * rad - 1.5;
       const pz = Math.sin(ang) * rad;
+      if (distanceToRoadXZ(px, pz) < 4.2 || isInsideTransportHub(px, pz, 4.8)) continue;
       const py = groundHeightAt(px, pz);
-      if (py < -0.05) continue;
-      rockItems.push([px, py, pz, 0.8 + rng() * 1.1, 0.55 + rng() * 0.7, 0.8 + rng() * 1.0]);
+      if (py < 0.08) continue;
+      rockItems.push([px, py, pz, 0.8 + rng() * 1.0, 0.55 + rng() * 0.65, 0.8 + rng() * 0.9]);
     }
     const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockItems.length);
     rockInst.receiveShadow = true;
@@ -3145,6 +3200,479 @@ export class ValleySceneController {
       })
     );
     this.scene.add(this.starPoints);
+
+    // 6. Celebratory 3D Fireworks System (pre-allocated pools for law passage & ballot counting!)
+    const plazaLm = LANDMARKS.find((l) => l.id === 'plaza') || LANDMARKS[3];
+    if (plazaLm) {
+      gridToWorld(plazaLm.gx, plazaLm.gy, this.fwPlazaOrigin);
+    }
+
+    this.fwSparkPos = new Float32Array(this.fwMaxSparks * 3);
+    this.fwSparkVel = new Float32Array(this.fwMaxSparks * 3);
+    this.fwSparkCol = new Float32Array(this.fwMaxSparks * 3);
+    this.fwSparkBaseCol = new Float32Array(this.fwMaxSparks * 3);
+    this.fwSparkLife = new Float32Array(this.fwMaxSparks);
+    this.fwSparkMaxLife = new Float32Array(this.fwMaxSparks);
+    this.fwSparkDrag = new Float32Array(this.fwMaxSparks);
+    for (let i = 0; i < this.fwMaxSparks; i++) {
+      this.fwSparkPos[i * 3 + 1] = -999;
+      this.fwSparkLife[i] = 0;
+      this.fwSparkMaxLife[i] = 1;
+      this.fwSparkDrag[i] = 1.4;
+    }
+
+    const fwSparkGeo = new THREE.BufferGeometry();
+    fwSparkGeo.setAttribute('position', new THREE.BufferAttribute(this.fwSparkPos, 3));
+    fwSparkGeo.setAttribute('color', new THREE.BufferAttribute(this.fwSparkCol, 3));
+    this.fireworkSparkPoints = new THREE.Points(
+      fwSparkGeo,
+      new THREE.PointsMaterial({
+        map: this.textures.softGlowTex,
+        size: 0.78,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      })
+    );
+    this.fireworkSparkPoints.frustumCulled = false;
+    this.fireworkSparkPoints.visible = false;
+    this.scene.add(this.fireworkSparkPoints);
+
+    this.fwRocketPos = new Float32Array(this.fwMaxRockets * 3);
+    this.fwRocketVel = new Float32Array(this.fwMaxRockets * 3);
+    this.fwRocketCol = new Float32Array(this.fwMaxRockets * 3);
+    this.fwRocketTargetY = new Float32Array(this.fwMaxRockets);
+    this.fwRocketActive = new Uint8Array(this.fwMaxRockets);
+    this.fwRocketPalette = new Uint8Array(this.fwMaxRockets);
+    this.fwRocketTrailAccum = new Float32Array(this.fwMaxRockets);
+    for (let i = 0; i < this.fwMaxRockets; i++) {
+      this.fwRocketPos[i * 3 + 1] = -999;
+    }
+
+    const fwRocketGeo = new THREE.BufferGeometry();
+    fwRocketGeo.setAttribute('position', new THREE.BufferAttribute(this.fwRocketPos, 3));
+    fwRocketGeo.setAttribute('color', new THREE.BufferAttribute(this.fwRocketCol, 3));
+    this.fireworkRocketPoints = new THREE.Points(
+      fwRocketGeo,
+      new THREE.PointsMaterial({
+        map: this.textures.softGlowTex,
+        size: 1.05,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.98,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      })
+    );
+    this.fireworkRocketPoints.frustumCulled = false;
+    this.fireworkRocketPoints.visible = false;
+    this.scene.add(this.fireworkRocketPoints);
+
+    this.fireworkFlashLight = new THREE.PointLight(0xffd27a, 0, 56, 1.4);
+    this.fireworkFlashLight.position.set(
+      this.fwPlazaOrigin.x,
+      this.fwPlazaOrigin.y + 16,
+      this.fwPlazaOrigin.z
+    );
+    this.scene.add(this.fireworkFlashLight);
+
+    // Living Citizen Activity Micro-FX Particle Pool (water droplets, sparks, steam, musical sparkles, footstep dust)
+    this.actFxPos = new Float32Array(this.actFxMax * 3);
+    this.actFxVel = new Float32Array(this.actFxMax * 3);
+    this.actFxCol = new Float32Array(this.actFxMax * 3);
+    this.actFxBaseCol = new Float32Array(this.actFxMax * 3);
+    this.actFxLife = new Float32Array(this.actFxMax);
+    this.actFxMaxLife = new Float32Array(this.actFxMax);
+    this.actFxGravity = new Float32Array(this.actFxMax);
+    for (let i = 0; i < this.actFxMax; i++) {
+      this.actFxPos[i * 3 + 1] = -999;
+      this.actFxMaxLife[i] = 1;
+    }
+    const actFxGeo = new THREE.BufferGeometry();
+    actFxGeo.setAttribute('position', new THREE.BufferAttribute(this.actFxPos, 3));
+    actFxGeo.setAttribute('color', new THREE.BufferAttribute(this.actFxCol, 3));
+    this.activityFxPoints = new THREE.Points(
+      actFxGeo,
+      new THREE.PointsMaterial({
+        map: this.textures.softGlowTex,
+        size: 0.34,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.activityFxPoints.frustumCulled = false;
+    this.activityFxPoints.visible = false;
+    this.scene.add(this.activityFxPoints);
+  }
+
+  private static readonly FIREWORK_PALETTES: Array<[number, number, number, number, number, number]> = [
+    // [r1, g1, b1, r2, g2, b2]
+    [1.0, 0.84, 0.24, 1.0, 0.52, 0.16], // Golden Sunburst
+    [0.28, 0.96, 0.62, 1.0, 0.88, 0.34], // Emerald Solarpunk Gold
+    [1.0, 0.34, 0.48, 1.0, 0.72, 0.32], // Crimson Blossom
+    [0.32, 0.84, 1.0, 0.62, 0.98, 0.82], // Sapphire Mint
+    [0.84, 0.48, 1.0, 1.0, 0.54, 0.78], // Violet Lantern
+    [1.0, 0.96, 0.78, 0.46, 0.94, 0.72], // Pearl Sunlit Ring
+  ];
+
+  private spawnFireworkSpark(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    r: number,
+    g: number,
+    b: number,
+    life: number,
+    drag: number
+  ) {
+    const idx = this.fwSparkCursor;
+    this.fwSparkCursor = (this.fwSparkCursor + 1) % this.fwMaxSparks;
+    const i3 = idx * 3;
+    this.fwSparkPos[i3] = x;
+    this.fwSparkPos[i3 + 1] = y;
+    this.fwSparkPos[i3 + 2] = z;
+    this.fwSparkVel[i3] = vx;
+    this.fwSparkVel[i3 + 1] = vy;
+    this.fwSparkVel[i3 + 2] = vz;
+    this.fwSparkBaseCol[i3] = r;
+    this.fwSparkBaseCol[i3 + 1] = g;
+    this.fwSparkBaseCol[i3 + 2] = b;
+    this.fwSparkCol[i3] = r;
+    this.fwSparkCol[i3 + 1] = g;
+    this.fwSparkCol[i3 + 2] = b;
+    this.fwSparkLife[idx] = life;
+    this.fwSparkMaxLife[idx] = life;
+    this.fwSparkDrag[idx] = drag;
+  }
+
+  private launchFireworkRocket(offsetAngle?: number) {
+    let slot = -1;
+    for (let i = 0; i < this.fwMaxRockets; i++) {
+      if (this.fwRocketActive[i] === 0) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot === -1) return;
+
+    const angle = offsetAngle ?? Math.random() * Math.PI * 2;
+    const radius = 1.8 + Math.random() * 8.5;
+    const sx = this.fwPlazaOrigin.x + Math.cos(angle) * radius;
+    const sz = this.fwPlazaOrigin.z + Math.sin(angle) * radius;
+    const sy = Math.max(1.2, this.fwPlazaOrigin.y + 1.0);
+
+    const palIdx = Math.floor(Math.random() * ValleySceneController.FIREWORK_PALETTES.length);
+    const pal = ValleySceneController.FIREWORK_PALETTES[palIdx];
+    const i3 = slot * 3;
+    this.fwRocketPos[i3] = sx;
+    this.fwRocketPos[i3 + 1] = sy;
+    this.fwRocketPos[i3 + 2] = sz;
+    this.fwRocketVel[i3] = (Math.random() - 0.5) * 2.2;
+    this.fwRocketVel[i3 + 1] = 15.5 + Math.random() * 5.0;
+    this.fwRocketVel[i3 + 2] = (Math.random() - 0.5) * 2.2;
+    this.fwRocketCol[i3] = Math.min(1, pal[0] * 0.65 + 0.35);
+    this.fwRocketCol[i3 + 1] = Math.min(1, pal[1] * 0.65 + 0.35);
+    this.fwRocketCol[i3 + 2] = Math.min(1, pal[2] * 0.65 + 0.35);
+    this.fwRocketTargetY[slot] = sy + 11.5 + Math.random() * 8.5;
+    this.fwRocketPalette[slot] = palIdx;
+    this.fwRocketTrailAccum[slot] = 0;
+    this.fwRocketActive[slot] = 1;
+  }
+
+  private detonateFirework(x: number, y: number, z: number, palIdx: number) {
+    const pal =
+      ValleySceneController.FIREWORK_PALETTES[
+        palIdx % ValleySceneController.FIREWORK_PALETTES.length
+      ];
+    const pattern = Math.floor(Math.random() * 3); // 0 = chrysanthemum sphere, 1 = tilted ring, 2 = willow cascade
+    const count = pattern === 1 ? 74 : 88;
+
+    const tiltX = (Math.random() - 0.5) * 0.9;
+    const tiltZ = (Math.random() - 0.5) * 0.9;
+    const cosTx = Math.cos(tiltX);
+    const sinTx = Math.sin(tiltX);
+    const cosTz = Math.cos(tiltZ);
+    const sinTz = Math.sin(tiltZ);
+
+    for (let i = 0; i < count; i++) {
+      let dx = 0;
+      let dy = 0;
+      let dz = 0;
+      let speed = 6.5;
+      let life = 1.65;
+      let drag = 1.45;
+
+      if (pattern === 1 && i < 56) {
+        // Luminous tilted sky ring
+        const a = (i / 56) * Math.PI * 2;
+        const rx = Math.cos(a);
+        const rz = Math.sin(a);
+        const ry = (Math.random() - 0.5) * 0.08;
+        const y1 = ry * cosTx - rz * sinTx;
+        const z1 = ry * sinTx + rz * cosTx;
+        dx = rx * cosTz - y1 * sinTz;
+        dy = rx * sinTz + y1 * cosTz;
+        dz = z1;
+        speed = 7.4 + (Math.random() - 0.5) * 1.0;
+        life = 1.55 + Math.random() * 0.45;
+        drag = 1.35;
+      } else {
+        // Golden-angle spherical shell burst (or core inside ring)
+        const u = Math.random() * 2 - 1;
+        const theta = Math.random() * Math.PI * 2;
+        const root = Math.sqrt(Math.max(0, 1 - u * u));
+        dx = root * Math.cos(theta);
+        dy = u;
+        dz = root * Math.sin(theta);
+
+        if (pattern === 2) {
+          // Graceful willow cascade
+          speed = 4.6 + Math.random() * 3.4;
+          life = 2.0 + Math.random() * 0.65;
+          drag = 1.05;
+        } else {
+          // Classic chrysanthemum + bright inner pistil
+          const isCore = i >= count - 20;
+          speed = isCore ? 3.0 + Math.random() * 1.8 : 6.4 + Math.random() * 3.2;
+          life = isCore ? 1.2 + Math.random() * 0.35 : 1.55 + Math.random() * 0.55;
+          drag = isCore ? 1.8 : 1.4;
+        }
+      }
+
+      const useSecondary = i % 3 === 0;
+      const isWhiteCore = i >= count - 14;
+      const r = isWhiteCore ? 1.0 : useSecondary ? pal[3] : pal[0];
+      const g = isWhiteCore ? 0.96 : useSecondary ? pal[4] : pal[1];
+      const b = isWhiteCore ? 0.84 : useSecondary ? pal[5] : pal[2];
+
+      this.spawnFireworkSpark(
+        x,
+        y,
+        z,
+        dx * speed,
+        dy * speed,
+        dz * speed,
+        r,
+        g,
+        b,
+        life,
+        drag
+      );
+    }
+
+    // Pulse celebratory sky glow right at the detonation point
+    this.fireworkFlashLight.position.set(x, y, z);
+    this.fireworkFlashLight.color.setRGB(pal[0], pal[1], pal[2]);
+    this.fwFlashIntensity = 44;
+  }
+
+  private updateFireworks(world: WorldState, dt: number) {
+    const safeDt = Math.min(0.05, dt);
+    const burstSeq = world.fireworksBurstSeq ?? 0;
+    const timer = world.fireworksTimer ?? 0;
+
+    // Immediate opening triple-salvo whenever a new law passes or ballot finishes counting!
+    if (burstSeq > this.lastFireworksBurstSeq) {
+      this.lastFireworksBurstSeq = burstSeq;
+      this.launchFireworkRocket(0.4);
+      this.launchFireworkRocket(2.5);
+      this.launchFireworkRocket(4.6);
+      this.fwNextLaunchIn = 0.55;
+    }
+
+    // Keep launching joyous waves while celebration timer is active
+    if (timer > 0) {
+      this.fwNextLaunchIn -= safeDt;
+      if (this.fwNextLaunchIn <= 0) {
+        this.launchFireworkRocket();
+        if (Math.random() < 0.45) {
+          this.launchFireworkRocket();
+        }
+        this.fwNextLaunchIn = 0.48 + Math.random() * 0.42;
+      }
+    }
+
+    // Update ascending firework shells
+    let activeRockets = 0;
+    for (let i = 0; i < this.fwMaxRockets; i++) {
+      if (this.fwRocketActive[i] === 0) continue;
+      activeRockets += 1;
+      const i3 = i * 3;
+      this.fwRocketPos[i3] += this.fwRocketVel[i3] * safeDt;
+      this.fwRocketPos[i3 + 1] += this.fwRocketVel[i3 + 1] * safeDt;
+      this.fwRocketPos[i3 + 2] += this.fwRocketVel[i3 + 2] * safeDt;
+      this.fwRocketVel[i3 + 1] -= 3.2 * safeDt;
+
+      // Short glowing ascent tail sparks
+      this.fwRocketTrailAccum[i] += safeDt;
+      if (this.fwRocketTrailAccum[i] >= 0.032) {
+        this.fwRocketTrailAccum[i] = 0;
+        this.spawnFireworkSpark(
+          this.fwRocketPos[i3],
+          this.fwRocketPos[i3 + 1] - 0.2,
+          this.fwRocketPos[i3 + 2],
+          (Math.random() - 0.5) * 0.7,
+          -1.8 - Math.random() * 1.1,
+          (Math.random() - 0.5) * 0.7,
+          1.0,
+          0.86,
+          0.48,
+          0.42,
+          2.2
+        );
+      }
+
+      if (
+        this.fwRocketPos[i3 + 1] >= this.fwRocketTargetY[i] ||
+        this.fwRocketVel[i3 + 1] <= 1.2
+      ) {
+        this.detonateFirework(
+          this.fwRocketPos[i3],
+          this.fwRocketPos[i3 + 1],
+          this.fwRocketPos[i3 + 2],
+          this.fwRocketPalette[i]
+        );
+        this.fwRocketActive[i] = 0;
+        this.fwRocketPos[i3 + 1] = -999;
+      }
+    }
+
+    // Update burst sparks
+    let activeSparks = 0;
+    for (let i = 0; i < this.fwMaxSparks; i++) {
+      const life = this.fwSparkLife[i];
+      if (life <= 0) continue;
+      const nextLife = life - safeDt;
+      const i3 = i * 3;
+      if (nextLife <= 0) {
+        this.fwSparkLife[i] = 0;
+        this.fwSparkPos[i3 + 1] = -999;
+        this.fwSparkCol[i3] = 0;
+        this.fwSparkCol[i3 + 1] = 0;
+        this.fwSparkCol[i3 + 2] = 0;
+        continue;
+      }
+      activeSparks += 1;
+      this.fwSparkLife[i] = nextLife;
+
+      const damp = Math.exp(-this.fwSparkDrag[i] * safeDt);
+      this.fwSparkVel[i3] *= damp;
+      this.fwSparkVel[i3 + 1] = this.fwSparkVel[i3 + 1] * damp - 4.1 * safeDt;
+      this.fwSparkVel[i3 + 2] *= damp;
+
+      this.fwSparkPos[i3] += this.fwSparkVel[i3] * safeDt;
+      this.fwSparkPos[i3 + 1] += this.fwSparkVel[i3 + 1] * safeDt;
+      this.fwSparkPos[i3 + 2] += this.fwSparkVel[i3 + 2] * safeDt;
+
+      const ratio = nextLife / Math.max(0.01, this.fwSparkMaxLife[i]);
+      const twinkle = ratio < 0.45 ? 0.65 + 0.35 * Math.sin(this.elapsed * 32 + i * 2.1) : 1.0;
+      const brightness = Math.pow(ratio, 0.72) * twinkle;
+      this.fwSparkCol[i3] = this.fwSparkBaseCol[i3] * brightness;
+      this.fwSparkCol[i3 + 1] = this.fwSparkBaseCol[i3 + 1] * brightness;
+      this.fwSparkCol[i3 + 2] = this.fwSparkBaseCol[i3 + 2] * brightness;
+    }
+
+    // Smoothly decay burst sky flash light
+    this.fwFlashIntensity = THREE.MathUtils.damp(this.fwFlashIntensity, 0, 5.2, safeDt);
+    this.fireworkFlashLight.intensity = this.fwFlashIntensity > 0.08 ? this.fwFlashIntensity : 0;
+
+    // Only upload GPU attributes when particles are actually alive
+    const showRockets = activeRockets > 0;
+    this.fireworkRocketPoints.visible = showRockets;
+    if (showRockets) {
+      (this.fireworkRocketPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (this.fireworkRocketPoints.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    const showSparks = activeSparks > 0;
+    this.fireworkSparkPoints.visible = showSparks;
+    if (showSparks) {
+      (this.fireworkSparkPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (this.fireworkSparkPoints.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
+  }
+
+  private spawnActivityFx(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    r: number,
+    g: number,
+    b: number,
+    life: number,
+    gravity: number
+  ) {
+    const idx = this.actFxCursor;
+    this.actFxCursor = (this.actFxCursor + 1) % this.actFxMax;
+    const i3 = idx * 3;
+    this.actFxPos[i3] = x;
+    this.actFxPos[i3 + 1] = y;
+    this.actFxPos[i3 + 2] = z;
+    this.actFxVel[i3] = vx;
+    this.actFxVel[i3 + 1] = vy;
+    this.actFxVel[i3 + 2] = vz;
+    this.actFxBaseCol[i3] = r;
+    this.actFxBaseCol[i3 + 1] = g;
+    this.actFxBaseCol[i3 + 2] = b;
+    this.actFxCol[i3] = r;
+    this.actFxCol[i3 + 1] = g;
+    this.actFxCol[i3 + 2] = b;
+    this.actFxLife[idx] = life;
+    this.actFxMaxLife[idx] = Math.max(0.15, life);
+    this.actFxGravity[idx] = gravity;
+  }
+
+  private updateActivityFx(dt: number) {
+    const safeDt = Math.min(0.05, Math.max(0.004, dt));
+    let anyAlive = false;
+    const drag = Math.exp(-1.9 * safeDt);
+    for (let i = 0; i < this.actFxMax; i++) {
+      const rem = this.actFxLife[i];
+      if (rem <= 0) continue;
+      const next = rem - safeDt;
+      const i3 = i * 3;
+      if (next <= 0) {
+        this.actFxLife[i] = 0;
+        this.actFxPos[i3 + 1] = -999;
+        this.actFxCol[i3] = 0;
+        this.actFxCol[i3 + 1] = 0;
+        this.actFxCol[i3 + 2] = 0;
+        continue;
+      }
+      anyAlive = true;
+      this.actFxLife[i] = next;
+      this.actFxVel[i3] *= drag;
+      this.actFxVel[i3 + 1] = this.actFxVel[i3 + 1] * drag - this.actFxGravity[i] * safeDt;
+      this.actFxVel[i3 + 2] *= drag;
+      this.actFxPos[i3] += this.actFxVel[i3] * safeDt;
+      this.actFxPos[i3 + 1] += this.actFxVel[i3 + 1] * safeDt;
+      this.actFxPos[i3 + 2] += this.actFxVel[i3 + 2] * safeDt;
+
+      const ratio = next / this.actFxMaxLife[i];
+      const fade = ratio < 0.35 ? ratio / 0.35 : 1;
+      this.actFxCol[i3] = this.actFxBaseCol[i3] * fade;
+      this.actFxCol[i3 + 1] = this.actFxBaseCol[i3 + 1] * fade;
+      this.actFxCol[i3 + 2] = this.actFxBaseCol[i3 + 2] * fade;
+    }
+
+    this.activityFxPoints.visible = anyAlive;
+    if (anyAlive) {
+      (this.activityFxPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (this.activityFxPoints.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
   }
 
   private syncCitizens(world: WorldState, dt: number) {
@@ -3158,6 +3686,8 @@ export class ValleySceneController {
         if (typeof v === 'number') govIds.add(v);
       }
     }
+
+    this.citizenWorldPositions.length = 0;
 
     for (const cit of world.citizens) {
       activeIds.add(cit.id);
@@ -3181,14 +3711,87 @@ export class ValleySceneController {
       }
 
       gridToWorld(cit.gx, cit.gy, _vec3);
+
+      // 1. Strict Dry-Land & Bridge Deck Enforcement (ZERO citizens wading through rivers or ocean water!)
+      const nearFootbridge = Math.hypot(_vec3.x - 1.65, _vec3.z - -3.29) < 2.25;
+      const nearRoadBridge = Math.hypot(_vec3.x - ROAD_BRIDGE_CENTER.x, _vec3.z - ROAD_BRIDGE_CENTER.z) < 3.4;
+      if (nearFootbridge) {
+        const dBridge = Math.hypot(_vec3.x - 1.65, _vec3.z - -3.29);
+        const archLift = Math.max(0, 1 - dBridge / 2.25) * 0.36;
+        _vec3.y = Math.max(_vec3.y, 0.56 + archLift);
+      } else if (nearRoadBridge) {
+        _vec3.y = Math.max(_vec3.y, 0.86);
+      } else {
+        // Keep away from river water channel by gently sliding onto the dry bank
+        const rDist = distanceToRiverXZ(_vec3.x, _vec3.z);
+        if (rDist < 1.38) {
+          // Sample gradient away from river centerline
+          const rX = distanceToRiverXZ(_vec3.x + 0.35, _vec3.z) - rDist;
+          const rZ = distanceToRiverXZ(_vec3.x, _vec3.z + 0.35) - rDist;
+          const gLen = Math.hypot(rX, rZ) || 1;
+          const push = 1.42 - rDist;
+          _vec3.x += (rX / gLen) * push;
+          _vec3.z += (rZ / gLen) * push;
+          _vec3.y = groundHeightAt(_vec3.x, _vec3.z);
+        }
+        // Keep strictly on dry land above ocean shoreline (unless standing on Harbor quay or Airport deck!)
+        if (_vec3.y < 0.22 && !isInsideTransportHub(_vec3.x, _vec3.z, 0.5)) {
+          const toCenterLen = Math.hypot(_vec3.x + 1.0, _vec3.z - 0.5) || 1;
+          for (let step = 0; step < 8 && _vec3.y < 0.22; step++) {
+            _vec3.x -= ((_vec3.x + 1.0) / toCenterLen) * 0.65;
+            _vec3.z -= ((_vec3.z - 0.5) / toCenterLen) * 0.65;
+            _vec3.y = groundHeightAt(_vec3.x, _vec3.z);
+          }
+        } else if (isInsideTransportHub(_vec3.x, _vec3.z, 0.2)) {
+          _vec3.y = Math.max(_vec3.y, _vec3.z > 20 ? 0.86 : 0.56);
+        }
+      }
+
+      // 2. Solid Pedestrian-vs-Vehicle Collision Separation (never walk straight through a car!)
+      if (this.transportSystem?.pushOutOfVehicles(_vec3.x, _vec3.z, _vec3)) {
+        _vec3.y = Math.max(0.56, groundHeightAt(_vec3.x, _vec3.z));
+      }
+
+      // Track live citizen positions for car pedestrian-yielding radar
+      this.citizenWorldPositions.push({ x: _vec3.x, z: _vec3.z });
+
       rig.root.position.copy(_vec3);
-      const scale = cit.stage === 'Trẻ em' ? 0.74 : 1.0;
-      rig.root.scale.setScalar(scale);
+      const isChild = cit.stage === 'Trẻ em';
+      const isYouth = cit.stage === 'Thanh niên';
+      const isAdult = cit.stage === 'Trưởng thành';
+      const isElder = cit.stage === 'Cao tuổi';
+
+      const targetScale =
+        cit.age <= 1
+          ? 0.38
+          : cit.age <= 3
+            ? 0.48 + (cit.age - 1) * 0.04
+            : cit.age <= 11
+              ? 0.58 + (cit.age - 3) * 0.026
+              : cit.age <= 14
+                ? 0.81 + (cit.age - 11) * 0.035
+                : isYouth
+                  ? 0.96
+                  : isAdult
+                    ? 1.03
+                    : 0.93;
 
       const anim = rig.anim;
       const safeDt = Math.max(0.016, Math.min(0.08, dt));
+      if (!anim.yawInit) {
+        rig.currentScale = targetScale;
+      } else {
+        rig.currentScale = THREE.MathUtils.damp(rig.currentScale, targetScale, 4.0, safeDt);
+      }
+      rig.root.scale.setScalar(rig.currentScale);
 
-      // Shortest-angle smooth yaw turning (no awkward 360° spins!)
+      // Age-group anatomical proportions (child larger cute head, youth lean torso, mature adult solid build, elder slight frame)
+      const headProportion =
+        cit.age <= 3 ? 1.18 : isChild ? 1.09 : isYouth ? 1.0 : isAdult ? 0.98 : 0.97;
+      rig.headGroup.scale.setScalar(headProportion);
+
+      // Shortest-angle smooth yaw turning + dynamic turn banking (leans naturally into turns!)
+      let turnDelta = 0;
       if (!anim.yawInit) {
         anim.yaw = cit.heading;
         anim.yawInit = true;
@@ -3196,7 +3799,8 @@ export class ValleySceneController {
         let angleDiff = cit.heading - anim.yaw;
         while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
         while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
-        anim.yaw += angleDiff * (1 - Math.exp(-8.5 * safeDt));
+        turnDelta = angleDiff;
+        anim.yaw += angleDiff * (1 - Math.exp(-9.2 * safeDt));
       }
       rig.bodyGroup.rotation.y = anim.yaw;
 
@@ -3204,13 +3808,148 @@ export class ValleySceneController {
       const distToTarget = Math.hypot(cit.targetGx - cit.gx, cit.targetGy - cit.gy);
       const isMoving = distToTarget > 0.16 && world.speed > 0;
       const actLower = (cit.activity || '').toLowerCase();
+      const jobLower = (cit.job || '').toLowerCase();
       const emoType = cit.emotion?.type || 'peaceful';
       const isLowMood = emoType === 'sad' || emoType === 'grieving' || emoType === 'tired';
       const isUpbeat = emoType === 'joyful' || emoType === 'excited' || emoType === 'in_love';
+      const hourOfDay = (world.minuteOfDay / 60) % 24;
+      const isNightOrDusk = hourOfDay >= 18.2 || hourOfDay < 5.8 || world.weather === 'fog';
 
-      const targetSleep = !isMoving && actLower.includes('ngủ') ? 1 : 0;
+      const canUseTools = cit.age >= 12;
+      const isNearWater = distanceToRiverXZ(_vec3.x, _vec3.z) < 3.6 || _vec3.x > 11.5;
+      const targetSleep =
+        !isMoving &&
+        (actLower.includes('ngủ') ||
+          actLower.includes('nghỉ trưa') ||
+          actLower.includes('nằm ườn') ||
+          actLower.includes('ngồi ườn'))
+          ? 1
+          : 0;
+      const targetAngry =
+        !isMoving &&
+        !targetSleep &&
+        (emoType === 'angry' || actLower.includes('xô xát') || actLower.includes('ẩu đả'))
+          ? 1
+          : 0;
+      // Only fish when actually near the river or eastern bay — never cast a fishing rod on dry grass or while piloting a boat!
+      const targetFish =
+        cit.age >= 8 &&
+        isNearWater &&
+        !isMoving &&
+        !targetSleep &&
+        !targetAngry &&
+        !actLower.includes('lái tàu') &&
+        (actLower.includes('đánh bắt') ||
+          actLower.includes('câu cá') ||
+          actLower.includes('vịnh') ||
+          (jobLower.includes('ngư dân') && actLower.includes('làm')))
+          ? 1
+          : 0;
+      const targetCode =
+        canUseTools &&
+        !isMoving &&
+        !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        (actLower.includes('code') ||
+          actLower.includes('lập trình') ||
+          actLower.includes('máy tính') ||
+          actLower.includes('tin học') ||
+          actLower.includes('nghiên cứu') ||
+          actLower.includes('mô phỏng hệ thống'))
+          ? 1
+          : 0;
+      const targetPhone =
+        canUseTools &&
+        !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        !targetCode &&
+        (actLower.includes('điện thoại') ||
+          actLower.includes('nhắn tin') ||
+          actLower.includes('gọi điện'))
+          ? 1
+          : 0;
+      const targetCraft =
+        canUseTools &&
+        !isMoving &&
+        !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        !targetCode &&
+        !targetPhone &&
+        (actLower.includes('chế tạo') ||
+          actLower.includes('lắp ráp') ||
+          actLower.includes('búa') ||
+          actLower.includes('cờ-lê') ||
+          actLower.includes('đóng bàn') ||
+          actLower.includes('gia cố') ||
+          actLower.includes('sửa chữa') ||
+          actLower.includes('xây dựng') ||
+          actLower.includes('sáng chế'))
+          ? 1
+          : 0;
+      const targetArt =
+        cit.age >= 6 &&
+        !isMoving &&
+        !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        !targetCode &&
+        !targetPhone &&
+        !targetCraft &&
+        (actLower.includes('vẽ tranh') ||
+          actLower.includes('ký họa') ||
+          actLower.includes('chạm khắc') ||
+          actLower.includes('mỹ nghệ') ||
+          actLower.includes('đèn lồng nghệ thuật'))
+          ? 1
+          : 0;
+      const targetGarden =
+        cit.age >= 6 &&
+        !isMoving &&
+        !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        !targetCode &&
+        !targetPhone &&
+        !targetCraft &&
+        !targetArt &&
+        (actLower.includes('chăm sóc') ||
+          actLower.includes('thu hoạch') ||
+          actLower.includes('tưới') ||
+          actLower.includes('trồng') ||
+          actLower.includes('nhà kính') ||
+          actLower.includes('thảo mộc'))
+          ? 1
+          : 0;
+      const targetEat =
+        !isMoving &&
+        !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        !targetCode &&
+        !targetPhone &&
+        !targetCraft &&
+        !targetArt &&
+        !targetGarden &&
+        (actLower.includes('nấu') ||
+          actLower.includes('ăn') ||
+          actLower.includes('trà') ||
+          actLower.includes('bánh') ||
+          actLower.includes('ẩm thực'))
+          ? 1
+          : 0;
       const targetPet =
         !isMoving &&
+        !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        !targetCode &&
+        !targetCraft &&
+        !targetArt &&
+        !targetGarden &&
+        !targetEat &&
         ((cit.petPlayTimer ?? 0) > 0 ||
           actLower.includes('chó') ||
           actLower.includes('mèo'))
@@ -3218,193 +3957,589 @@ export class ValleySceneController {
           : 0;
       const targetSing =
         !isMoving &&
+        !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        !targetCode &&
+        !targetCraft &&
+        !targetArt &&
+        !targetGarden &&
+        !targetEat &&
         (actLower.includes('ca hát') ||
           actLower.includes('văn nghệ') ||
-          actLower.includes('lễ hội'))
+          actLower.includes('lễ hội') ||
+          actLower.includes('đàn'))
           ? 1
           : 0;
       const targetTalk =
         !isMoving &&
         !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        !targetCode &&
+        !targetPhone &&
+        !targetCraft &&
+        !targetArt &&
+        !targetGarden &&
+        !targetEat &&
+        !targetSing &&
         (cit.speechTimer > 0 ||
           actLower.includes('trò chuyện') ||
           actLower.includes('tâm sự') ||
           actLower.includes('sum họp') ||
           actLower.includes('hòa giải') ||
-          actLower.includes('giảng dạy'))
+          actLower.includes('giảng dạy') ||
+          actLower.includes('khoe khoang') ||
+          actLower.includes('so bì'))
           ? 1
           : 0;
       const targetWork =
         !isMoving &&
         !targetSleep &&
+        !targetAngry &&
+        !targetFish &&
+        !targetCode &&
+        !targetPhone &&
+        !targetCraft &&
+        !targetArt &&
+        !targetGarden &&
+        !targetEat &&
         !targetPet &&
         !targetSing &&
-        (actLower.includes('chăm sóc') ||
-          actLower.includes('nấu món') ||
-          actLower.includes('nghiên cứu') ||
-          actLower.includes('bào chế') ||
-          actLower.includes('thu hoạch') ||
-          actLower.includes('đánh bắt') ||
+        !targetTalk &&
+        (actLower.includes('bào chế') ||
           actLower.includes('bỏ phiếu') ||
+          actLower.includes('chợ') ||
+          actLower.includes('làm') ||
+          actLower.includes('học') ||
+          actLower.includes('đánh bắt') ||
           actLower.includes('đắp người tuyết'))
           ? 1
           : 0;
 
-      anim.walkWeight = THREE.MathUtils.damp(anim.walkWeight, isMoving ? 1 : 0, 7.5, safeDt);
-      anim.crouchWeight = THREE.MathUtils.damp(anim.crouchWeight, targetPet, 5.5, safeDt);
-      anim.talkWeight = THREE.MathUtils.damp(anim.talkWeight, targetTalk, 6.0, safeDt);
-      anim.singWeight = THREE.MathUtils.damp(anim.singWeight, targetSing, 4.5, safeDt);
-      anim.workWeight = THREE.MathUtils.damp(anim.workWeight, targetWork, 5.5, safeDt);
-      anim.sleepWeight = THREE.MathUtils.damp(anim.sleepWeight, targetSleep, 3.5, safeDt);
+      anim.walkWeight = THREE.MathUtils.damp(anim.walkWeight, isMoving ? 1 : 0, 8.0, safeDt);
+      anim.crouchWeight = THREE.MathUtils.damp(anim.crouchWeight, targetPet, 6.0, safeDt);
+      anim.talkWeight = THREE.MathUtils.damp(anim.talkWeight, targetTalk, 6.5, safeDt);
+      anim.singWeight = THREE.MathUtils.damp(anim.singWeight, targetSing, 5.5, safeDt);
+      anim.workWeight = THREE.MathUtils.damp(anim.workWeight, targetWork, 6.0, safeDt);
+      anim.sleepWeight = THREE.MathUtils.damp(anim.sleepWeight, targetSleep, 4.5, safeDt);
+      anim.codeWeight = THREE.MathUtils.damp(anim.codeWeight, targetCode, 6.5, safeDt);
+      anim.phoneWeight = THREE.MathUtils.damp(anim.phoneWeight, targetPhone, 7.0, safeDt);
+      anim.craftWeight = THREE.MathUtils.damp(anim.craftWeight, targetCraft, 6.5, safeDt);
+      anim.artWeight = THREE.MathUtils.damp(anim.artWeight, targetArt, 6.0, safeDt);
+      anim.fishWeight = THREE.MathUtils.damp(anim.fishWeight, targetFish, 5.5, safeDt);
+      anim.gardenWeight = THREE.MathUtils.damp(anim.gardenWeight, targetGarden, 6.0, safeDt);
+      anim.eatWeight = THREE.MathUtils.damp(anim.eatWeight, targetEat, 6.0, safeDt);
+      anim.angryWeight = THREE.MathUtils.damp(anim.angryWeight, targetAngry, 7.5, safeDt);
 
-      // Advance natural human gait cadence modulated by age & emotion
+      // Dynamic turn banking (subtle, realistic lean into turns — never cartoony!)
+      const targetBank = THREE.MathUtils.clamp(-turnDelta * 0.25 * anim.walkWeight, -0.1, 0.1);
+      anim.turnBank = THREE.MathUtils.damp(anim.turnBank, targetBank, 9.0, safeDt);
+
+      // Subtle grounded weight spring (natural footsteps without rubbery distortion)
+      const sqForce = -130 * anim.squash - 18.0 * anim.squashVel;
+      anim.squashVel += sqForce * safeDt;
+      anim.squash = THREE.MathUtils.clamp(anim.squash + anim.squashVel * safeDt, -0.04, 0.04);
+
       const gaitFreq =
-        cit.stage === 'Trẻ em'
-          ? 9.6
-          : cit.stage === 'Cao tuổi'
-            ? 6.1
-            : isLowMood
-              ? 6.4
-              : isUpbeat
-                ? 8.8
-                : 7.8;
+        cit.age <= 1
+          ? 4.2
+          : cit.age <= 3
+            ? 6.2
+            : isChild
+              ? 9.2
+              : isYouth
+                ? 8.4
+                : isElder
+                  ? 5.4
+                  : emoType === 'angry'
+                    ? 9.0
+                    : isLowMood
+                      ? 5.8
+                      : isUpbeat
+                        ? 8.2
+                        : 7.4;
       if (anim.walkWeight > 0.02) {
-        anim.stridePhase += safeDt * gaitFreq * (0.4 + 0.6 * anim.walkWeight);
+        anim.stridePhase += safeDt * gaitFreq * (0.45 + 0.55 * anim.walkWeight);
+        const stepSign = Math.sin(anim.stridePhase) >= 0 ? 1 : -1;
+        if (stepSign !== anim.lastStepSign) {
+          anim.lastStepSign = stepSign;
+          anim.squashVel += 0.32;
+        }
       }
 
-      // Organic curiosity glances (pauses + gentle head turns instead of robotic metronome sway!)
+      // Natural human head glances & calm idle pacing (NO weird repetitive arm waving!)
       anim.glanceTimer -= safeDt;
       if (anim.glanceTimer <= 0) {
-        anim.glanceTimer = 1.6 + (((cit.id * 37 + Math.floor(this.elapsed * 3)) % 10) * 0.34);
-        const seed = Math.sin(this.elapsed * 2.13 + cit.id * 4.71);
-        const seed2 = Math.cos(this.elapsed * 1.47 + cit.id * 3.19);
-        anim.glanceYaw = isMoving ? seed * 0.16 : seed * 0.42;
-        anim.glancePitch = isLowMood ? 0.14 + Math.abs(seed2) * 0.08 : seed2 * 0.14;
+        anim.glanceTimer = 2.2 + (((cit.id * 37 + Math.floor(this.elapsed * 2)) % 10) * 0.35);
+        const seed = Math.sin(this.elapsed * 1.43 + cit.id * 4.71);
+        const seed2 = Math.cos(this.elapsed * 1.07 + cit.id * 3.19);
+        anim.glanceYaw = isMoving ? seed * 0.16 : seed * 0.38;
+        anim.glancePitch = isLowMood ? 0.12 + Math.abs(seed2) * 0.06 : seed2 * 0.11;
       }
 
       const w = anim.walkWeight;
       const idleW = 1 - w;
       const sp = anim.stridePhase;
-      const breathPhase = this.elapsed * (anim.sleepWeight > 0.5 ? 1.35 : 2.15) + cit.id * 1.7;
+      const t = this.elapsed;
+      const breathPhase = t * (anim.sleepWeight > 0.5 ? 1.25 : 2.0) + cit.id * 1.7;
       const breath = Math.sin(breathPhase);
 
-      // 1. Pelvis: natural walking double-bounce, lateral hip weight shift, and petting crouch
-      const strideBounce = Math.abs(Math.sin(sp)) * (isUpbeat ? 0.075 : isLowMood ? 0.036 : 0.056) * w;
-      const idleWeightShift = Math.sin(this.elapsed * 0.9 + cit.id * 2.3) * 0.018 * idleW * (1 - anim.sleepWeight);
-      const crouchDrop = anim.crouchWeight * 0.12 + anim.sleepWeight * 0.14;
-      rig.pelvisGroup.position.set(idleWeightShift, 0.43 + strideBounce - crouchDrop, 0);
-      rig.pelvisGroup.rotation.z =
-        Math.sin(sp) * 0.045 * w + idleWeightShift * 1.8 + Math.sin(this.elapsed * 2.6 + cit.id) * 0.05 * anim.singWeight;
+      const isSleepingIndoors = anim.sleepWeight > 0.45;
+      const isSelectedCitizen = cit.id === selectedId;
 
-      // 2. Articulated Hips & Knees (true heel-strike & knee-bend gait + kneeling/crouching!)
-      const strideAmp = (isLowMood ? 0.36 : isUpbeat ? 0.58 : 0.48) * w;
+      // =========================================================================
+      // REAL HUMAN SLEEPING: Never stand outside in snow pretending to sleep!
+      // Citizens go INSIDE their home; if selected/followed, show them lying flat
+      // horizontally on a real 3D wooden bed with pillow & breathing quilted blanket!
+      // =========================================================================
+      if (isSleepingIndoors) {
+        // Hide all awake tools/workstations cleanly
+        rig.laptopProp.visible = false;
+        rig.phoneProp.visible = false;
+        rig.craftToolProp.visible = false;
+        rig.artBrushProp.visible = false;
+        rig.artPaletteProp.visible = false;
+        rig.fishingRodProp.visible = false;
+        rig.fishingSceneProp.visible = false;
+        rig.wateringCanProp.visible = false;
+        rig.guitarProp.visible = false;
+        rig.foodBowlProp.visible = false;
+        rig.spoonProp.visible = false;
+        rig.lanternProp.visible = false;
+        rig.elderCane.visible = false;
+        rig.umbrella.visible = false;
+        rig.workDeskProp.visible = false;
+        rig.workbenchProp.visible = false;
+        rig.gardenPlotProp.visible = false;
+        rig.easelProp.visible = false;
+        rig.workTableProp.visible = false;
+        rig.emotionEffectGroup.visible = false;
+        rig.ballotMarker.visible = false;
+        rig.selectionRing.visible = isSelectedCitizen;
+
+        if (!isSelectedCitizen) {
+          // Tucked indoors behind home walls (zero people standing outside in the snow!)
+          rig.bodyGroup.visible = false;
+          rig.shadow.visible = false;
+          rig.sleepBedProp.visible = false;
+        } else {
+          // Selected / followed sleeping citizen: display cozy bedroom cutaway lying horizontally in bed!
+          rig.bodyGroup.visible = true;
+          rig.shadow.visible = false;
+          rig.sleepBedProp.visible = true;
+          rig.bodyGroup.scale.set(1, 1, 1);
+
+          // Lie flat horizontally on the wooden bed, head resting calmly on white pillow!
+          rig.pelvisGroup.position.set(0, 0.34, 0.14);
+          rig.pelvisGroup.rotation.set(-Math.PI / 2, 0, 0);
+          rig.upperBodyGroup.rotation.set(0, 0, 0);
+          rig.torsoMesh.scale.set(1.0, 1 + breath * 0.025, 1 + breath * 0.04);
+
+          // Relaxed straight legs tucked beneath the quilted blanket
+          rig.leftHip.rotation.set(0.04, 0, 0);
+          rig.rightHip.rotation.set(0.04, 0, 0);
+          rig.leftKnee.rotation.set(0.06, 0, 0);
+          rig.rightKnee.rotation.set(0.06, 0, 0);
+
+          // Arms resting naturally along sides / chest
+          rig.leftShoulder.rotation.set(-0.18, 0, 0.14);
+          rig.rightShoulder.rotation.set(-0.18, 0, -0.14);
+          rig.leftElbow.rotation.x = -0.32;
+          rig.rightElbow.rotation.x = -0.32;
+
+          // Head resting softly on pillow
+          rig.headGroup.rotation.set(0.08, Math.sin(t * 0.4 + cit.id) * 0.1, 0.08);
+          rig.sleepBlanket.scale.set(1, 1 + breath * 0.08, 1);
+        }
+
+        // Gentle dreamy sleep sparkles floating above home roof / sleeping bed
+        anim.fxCooldown -= safeDt;
+        if (anim.fxCooldown <= 0) {
+          anim.fxCooldown = isSelectedCitizen ? 0.65 : 1.8;
+          this.spawnActivityFx(
+            rig.root.position.x + (Math.random() - 0.5) * 0.25,
+            rig.root.position.y + (isSelectedCitizen ? 0.85 : 2.35),
+            rig.root.position.z + (Math.random() - 0.5) * 0.25,
+            0.08,
+            0.48,
+            0.06,
+            0.84,
+            0.9,
+            1.0,
+            1.2,
+            -0.08
+          );
+        }
+
+        // Also keep companion pet curled up peacefully indoors (or right beside bed if selected)
+        if (cit.pet && this.companionPets.has(cit.id)) {
+          const petRig = this.companionPets.get(cit.id)!;
+          petRig.root.visible = isSelectedCitizen;
+          if (isSelectedCitizen) {
+            const pX = rig.root.position.x + Math.cos(anim.yaw) * 0.65;
+            const pZ = rig.root.position.z - Math.sin(anim.yaw) * 0.65;
+            petRig.root.position.set(pX, groundHeightAt(pX, pZ), pZ);
+            petRig.bodyGroup.position.y = -0.04;
+            petRig.tail.rotation.z = Math.sin(t * 1.4 + cit.id) * 0.08;
+            petRig.head.rotation.y = 0.25;
+            for (let li = 0; li < petRig.legs.length; li++) {
+              petRig.legs[li].rotation.x = 0.65;
+            }
+          }
+        }
+        continue;
+      }
+
+      // Citizen is awake & active outdoors — ensure normal visibility and upright pelvis!
+      rig.bodyGroup.visible = true;
+      rig.shadow.visible = true;
+      rig.sleepBedProp.visible = false;
+      rig.pelvisGroup.rotation.x = 0;
+
+      // Grounded activity visibility flags (every work action has a REAL physical workstation!)
+      const showFishing = !isRain && anim.fishWeight > 0.35;
+      const showDesk = !isRain && !showFishing && anim.codeWeight > 0.35;
+      const showPhone = !isRain && !showFishing && !showDesk && anim.phoneWeight > 0.35;
+      const showWorkbench = !isRain && !showFishing && !showDesk && !showPhone && anim.craftWeight > 0.35;
+      const showEasel =
+        !isRain && !showFishing && !showDesk && !showPhone && !showWorkbench && anim.artWeight > 0.35;
+      const showGardenPlot =
+        !isRain &&
+        !showFishing &&
+        !showDesk &&
+        !showPhone &&
+        !showWorkbench &&
+        !showEasel &&
+        anim.gardenWeight > 0.35;
+      const showEatTools =
+        !isRain &&
+        !showFishing &&
+        !showDesk &&
+        !showPhone &&
+        !showWorkbench &&
+        !showEasel &&
+        !showGardenPlot &&
+        anim.eatWeight > 0.35;
+      const showGuitar =
+        !isRain &&
+        !showFishing &&
+        !showDesk &&
+        !showPhone &&
+        !showWorkbench &&
+        !showEasel &&
+        !showGardenPlot &&
+        !showEatTools &&
+        anim.singWeight > 0.35;
+      const showWorkTable =
+        !isRain &&
+        !showFishing &&
+        !showDesk &&
+        !showPhone &&
+        !showWorkbench &&
+        !showEasel &&
+        !showGardenPlot &&
+        !showEatTools &&
+        !showGuitar &&
+        anim.workWeight > 0.35;
+      const showLantern =
+        isNightOrDusk &&
+        cit.age >= 8 &&
+        !showDesk &&
+        !showWorkbench &&
+        !showEasel &&
+        !showEatTools &&
+        !showGuitar &&
+        !showFishing &&
+        !showWorkTable;
+
+      // Realistic eased activity cycles (calm, deliberate, believable human cadence!)
+      const fishCycle = ((t * 0.16 + cit.id * 0.23) % 1 + 1) % 1;
+      const fishCast = fishCycle < 0.15 ? Math.sin((fishCycle / 0.15) * Math.PI) : 0;
+      const fishBite = fishCycle >= 0.65 && fishCycle < 0.76 ? (fishCycle - 0.65) / 0.11 : 0;
+      const fishReel = fishCycle >= 0.76 && fishCycle < 0.93 ? (fishCycle - 0.76) / 0.17 : 0;
+
+      // Realistic carpentry hammer rhythm (measured lift -> solid tap onto timber beam on workbench)
+      const craftCycle = ((t * 0.95 + cit.id * 0.31) % 1 + 1) % 1;
+      let craftArc = 0;
+      if (craftCycle < 0.54) {
+        const u = craftCycle / 0.54;
+        craftArc = u * u * (3 - 2 * u);
+      } else if (craftCycle < 0.68) {
+        const u = (craftCycle - 0.54) / 0.14;
+        craftArc = 1 - u * u * 1.45;
+      } else {
+        const u = (craftCycle - 0.68) / 0.32;
+        craftArc = -0.45 * (1 - u);
+      }
+
+      const gardenCycle = ((t * 0.36 + cit.id * 0.19) % 1 + 1) % 1;
+      const gardenPouring = gardenCycle < 0.7 ? 1 : 0;
+      const gardenSweep = Math.sin(t * 1.8 + cit.id);
+
+      const eatCycle = ((t * 0.38 + cit.id * 0.37) % 1 + 1) % 1;
+      const eatLift = eatCycle < 0.38 ? Math.sin((eatCycle / 0.38) * Math.PI) : 0;
+
+      const angryBeat = Math.sin(t * 7.5 + cit.id * 1.9);
+
+      // Refined subtle squash-and-stretch
+      const sx = 1 + anim.squash * 0.5;
+      const sy = 1 - anim.squash * 0.65;
+      rig.bodyGroup.scale.set(sx, sy, sx);
+
+      // 1. Pelvis: Natural walking bounce OR cleanly seated on wooden stool at study desk!
+      const sitWeight = showDesk ? anim.codeWeight : 0;
+      const strideBounce =
+        Math.pow(Math.abs(Math.sin(sp)), 0.85) *
+        (isChild ? 0.065 : isLowMood ? 0.025 : 0.044) *
+        w;
+      const idleWeightShift = Math.sin(t * 0.95 + cit.id * 2.3) * 0.015 * idleW * (1 - sitWeight);
+      const crouchDrop = anim.crouchWeight * 0.13 + anim.gardenWeight * 0.06 + sitWeight * 0.14;
+
+      rig.pelvisGroup.position.set(
+        idleWeightShift,
+        0.43 + strideBounce - crouchDrop,
+        sitWeight * -0.02
+      );
+      rig.pelvisGroup.rotation.z =
+        Math.sin(sp) * 0.04 * w +
+        anim.turnBank * 0.45 +
+        idleWeightShift * 1.1;
+
+      // 2. Articulated Hips & Knees: Natural stride OR proper seated posture at desk!
+      const strideAmp = (isChild ? 0.56 : isLowMood ? 0.3 : 0.46) * w;
       const leftHipSwing = Math.sin(sp) * strideAmp;
       const rightHipSwing = -leftHipSwing;
-      const crouchHip = -anim.crouchWeight * 0.42 - anim.sleepWeight * 0.32;
-      const crouchKnee = anim.crouchWeight * 0.78 + anim.sleepWeight * 0.62;
+      const bendBias = anim.crouchWeight * 0.42 + anim.gardenWeight * 0.16;
 
-      rig.leftHip.rotation.x = leftHipSwing + crouchHip;
-      rig.rightHip.rotation.x = rightHipSwing + crouchHip;
-      // Knee bends cleanly when leg swings backward/lifts off ground (always bends backward, i.e., positive X)
-      rig.leftKnee.rotation.x = Math.max(0, -Math.cos(sp)) * 0.68 * w + crouchKnee;
-      rig.rightKnee.rotation.x = Math.max(0, Math.cos(sp)) * 0.68 * w + crouchKnee;
-
-      // 3. Articulated Spine / Upper Body: breathing expansion, counter-twist, emotion slump, weather shiver
-      rig.torsoMesh.scale.set(
-        1 + breath * 0.022,
-        1 + breath * 0.014,
-        1 + breath * 0.028
+      rig.leftHip.rotation.x = THREE.MathUtils.lerp(leftHipSwing - bendBias, -1.28, sitWeight);
+      rig.rightHip.rotation.x = THREE.MathUtils.lerp(rightHipSwing - bendBias, -1.28, sitWeight);
+      rig.leftKnee.rotation.x = THREE.MathUtils.lerp(
+        Math.max(0, -Math.cos(sp)) * 0.62 * w + bendBias * 1.65,
+        1.32,
+        sitWeight
       );
-      const shiver =
-        isCold && idleW > 0.5 && !anim.sleepWeight
-          ? Math.sin(this.elapsed * 26 + cit.id * 5) * 0.018
-          : 0;
+      rig.rightKnee.rotation.x = THREE.MathUtils.lerp(
+        Math.max(0, Math.cos(sp)) * 0.62 * w + bendBias * 1.65,
+        1.32,
+        sitWeight
+      );
+
+      // 3. Articulated Spine / Upper Body: calm breathing, purposeful lean toward real desk/workbench/garden!
+      const torsoWidth = isYouth ? 0.93 : isAdult ? 1.06 : isElder ? 0.95 : 0.98;
+      rig.torsoMesh.scale.set(
+        torsoWidth * (1 + breath * 0.02),
+        1 + breath * 0.012,
+        torsoWidth * (1 + breath * 0.024)
+      );
+      const elderStoop = isElder ? 0.12 : 0;
       const forwardLean =
-        w * (isRain ? 0.13 : 0.075) +
+        elderStoop +
+        w * (isRain ? 0.11 : 0.065) +
         anim.crouchWeight * 0.34 +
         anim.workWeight * 0.14 +
-        anim.sleepWeight * 0.24 +
-        (isLowMood ? 0.1 : 0);
+        anim.codeWeight * 0.14 +
+        anim.craftWeight * (0.16 - craftArc * 0.08) +
+        anim.artWeight * 0.08 +
+        anim.fishWeight * (0.14 - fishCast * 0.16 - fishReel * 0.2) +
+        anim.gardenWeight * (0.14 + gardenPouring * 0.14) +
+        anim.eatWeight * 0.08 +
+        anim.angryWeight * 0.14 +
+        (isLowMood ? 0.08 : 0);
       const spineTwist =
-        -Math.sin(sp) * 0.11 * w +
-        Math.sin(this.elapsed * 3.1 + cit.id) * 0.09 * anim.talkWeight +
-        Math.sin(this.elapsed * 2.4 + cit.id) * 0.12 * anim.singWeight;
+        -Math.sin(sp) * (isElder ? 0.05 : 0.09) * w +
+        Math.sin(t * 2.4 + cit.id) * 0.07 * anim.talkWeight +
+        Math.sin(t * 2.1 + cit.id) * 0.08 * anim.singWeight +
+        craftArc * 0.09 * anim.craftWeight +
+        gardenSweep * 0.12 * anim.gardenWeight;
       const spineRoll =
-        Math.cos(this.elapsed * 2.4 + cit.id) * 0.08 * anim.singWeight +
-        Math.sin(this.elapsed * 1.4 + cit.id) * 0.025 * idleW +
-        shiver;
+        anim.turnBank +
+        Math.cos(t * 2.6 + cit.id) * 0.05 * anim.singWeight;
       rig.upperBodyGroup.rotation.set(forwardLean, spineTwist, spineRoll);
 
-      // 4. Articulated Shoulders & Elbows (walking counter-swing, talking gestures, petting, working, singing, umbrella!)
-      const armWalkAmp = (isLowMood ? 0.3 : isUpbeat ? 0.56 : 0.44) * w;
+      // 4. Articulated Shoulders & Elbows — realistic, restrained, grounded human gestures!
+      const armWalkAmp = (isElder ? 0.22 : isLowMood ? 0.26 : 0.42) * w;
       let lShX = -Math.sin(sp) * armWalkAmp;
       let rShX = Math.sin(sp) * armWalkAmp;
-      let lShZ = 0.07 + breath * 0.02;
-      let rShZ = -0.07 - breath * 0.02;
-      let lElbX = -0.18 - Math.max(0, -Math.sin(sp)) * 0.42 * w;
-      let rElbX = -0.18 - Math.max(0, Math.sin(sp)) * 0.42 * w;
+      let lShZ = 0.07 + breath * 0.012;
+      let rShZ = -0.07 - breath * 0.012;
+      let lElbX = -0.15 - Math.max(0, -Math.sin(sp)) * 0.36 * w;
+      let rElbX = -0.15 - Math.max(0, Math.sin(sp)) * 0.36 * w;
 
-      // Expressive talking hand gestures
+      // Natural calm conversational gestures (ONLY when speaking or chatting)
       if (anim.talkWeight > 0.02) {
         const tw = anim.talkWeight;
-        const gA = Math.sin(this.elapsed * 5.2 + cit.id * 2.1);
-        const gB = Math.cos(this.elapsed * 4.3 + cit.id * 1.4);
-        lShX += (-0.42 + gA * 0.24) * tw;
-        rShX += (-0.54 + gB * 0.28) * tw;
-        lShZ += (0.16 + Math.abs(gA) * 0.12) * tw;
-        rShZ -= (0.18 + Math.abs(gB) * 0.14) * tw;
-        lElbX += (-0.75 + gB * 0.22) * tw;
-        rElbX += (-0.85 + gA * 0.24) * tw;
+        const gA = Math.sin(t * 3.6 + cit.id * 2.1);
+        const gB = Math.cos(t * 3.1 + cit.id * 1.4);
+        lShX += (-0.28 + gA * 0.14) * tw;
+        rShX += (-0.34 + gB * 0.16) * tw;
+        lShZ += 0.1 * tw;
+        rShZ -= 0.1 * tw;
+        lElbX += (-0.52 + gB * 0.15) * tw;
+        rElbX += (-0.58 + gA * 0.16) * tw;
       }
 
-      // Rhythmic working / cooking / gardening / crafting hand motion
+      // Grounded Fishing next to river/bay
+      if (anim.fishWeight > 0.02) {
+        const fw = anim.fishWeight;
+        const waitBob = Math.sin(t * 2.0 + cit.id) * 0.04;
+        const rodRaise = fishCast * 0.55 + fishReel * 0.48 - fishBite * 0.14;
+        rShX = THREE.MathUtils.lerp(rShX, -0.68 - rodRaise + waitBob, fw);
+        rShZ = THREE.MathUtils.lerp(rShZ, -0.05, fw);
+        rElbX = THREE.MathUtils.lerp(rElbX, -0.52 - fishReel * 0.28, fw);
+        const reelCrank = fishReel > 0 ? Math.sin(t * 11) * 0.2 : 0;
+        lShX = THREE.MathUtils.lerp(lShX, -0.56 + reelCrank * 0.25, fw);
+        lShZ = THREE.MathUtils.lerp(lShZ, -0.18, fw);
+        lElbX = THREE.MathUtils.lerp(lElbX, -0.88 + reelCrank, fw);
+      }
+
+      // Grounded Gardening: tilting watering can smoothly over real raised garden planter bed
+      if (anim.gardenWeight > 0.02) {
+        const gw = anim.gardenWeight;
+        rShX = THREE.MathUtils.lerp(rShX, -0.58 - gardenPouring * 0.2, gw);
+        rShZ = THREE.MathUtils.lerp(rShZ, -0.08 + gardenSweep * 0.12, gw);
+        rElbX = THREE.MathUtils.lerp(rElbX, -0.42 - gardenPouring * 0.24, gw);
+        lShX = THREE.MathUtils.lerp(lShX, -0.18, gw);
+        lShZ = THREE.MathUtils.lerp(lShZ, 0.12, gw);
+        lElbX = THREE.MathUtils.lerp(lElbX, -0.48, gw);
+      }
+
+      // Calm Dining: holding bowl steadily & bringing spoon naturally to mouth
+      if (anim.eatWeight > 0.02) {
+        const ew = anim.eatWeight;
+        lShX = THREE.MathUtils.lerp(lShX, -0.62, ew);
+        lShZ = THREE.MathUtils.lerp(lShZ, -0.18, ew);
+        lElbX = THREE.MathUtils.lerp(lElbX, -1.05, ew);
+        rShX = THREE.MathUtils.lerp(rShX, -0.58 - eatLift * 0.36, ew);
+        rShZ = THREE.MathUtils.lerp(rShZ, 0.2, ew);
+        rElbX = THREE.MathUtils.lerp(rElbX, -0.88 - eatLift * 0.55, ew);
+      }
+
+      // Angry confrontation: tense clenched arms & sharp gesture (not goofy flailing)
+      if (anim.angryWeight > 0.02) {
+        const aw = anim.angryWeight;
+        lShX = THREE.MathUtils.lerp(lShX, -0.52 + angryBeat * 0.18, aw);
+        rShX = THREE.MathUtils.lerp(rShX, -0.58 - angryBeat * 0.2, aw);
+        lShZ = THREE.MathUtils.lerp(lShZ, 0.18, aw);
+        rShZ = THREE.MathUtils.lerp(rShZ, -0.18, aw);
+        lElbX = THREE.MathUtils.lerp(lElbX, -0.86, aw);
+        rElbX = THREE.MathUtils.lerp(rElbX, -0.86, aw);
+      }
+
+      // Grounded Table Work (Market, Clinic, Civic desk): hands working purposefully on workTableProp!
       if (anim.workWeight > 0.02) {
         const ww = anim.workWeight;
-        const workBeat = Math.sin(this.elapsed * 4.6 + cit.id);
-        lShX += (-0.52 + workBeat * 0.18) * ww;
-        rShX += (-0.58 - workBeat * 0.22) * ww;
-        lElbX += (-0.72 - workBeat * 0.18) * ww;
-        rElbX += (-0.78 + workBeat * 0.2) * ww;
+        const workMotion = Math.sin(t * 2.8 + cit.id);
+        lShX = THREE.MathUtils.lerp(lShX, -0.48 + workMotion * 0.08, ww);
+        rShX = THREE.MathUtils.lerp(rShX, -0.52 - workMotion * 0.1, ww);
+        lShZ = THREE.MathUtils.lerp(lShZ, -0.06, ww);
+        rShZ = THREE.MathUtils.lerp(rShZ, 0.06, ww);
+        lElbX = THREE.MathUtils.lerp(lElbX, -0.78 - workMotion * 0.08, ww);
+        rElbX = THREE.MathUtils.lerp(rElbX, -0.82 + workMotion * 0.1, ww);
       }
 
-      // Affectionate petting / playing with dog or cat
+      // Seated Coding / Research at Real Wooden Desk (subtle authentic typing on laptop keyboard!)
+      if (anim.codeWeight > 0.02) {
+        const cw = anim.codeWeight;
+        const typeL = Math.sin(t * 11.5 + cit.id * 1.3);
+        const typeR = Math.cos(t * 12.8 + cit.id * 2.7);
+        lShX = THREE.MathUtils.lerp(lShX, -0.52 + typeL * 0.025, cw);
+        rShX = THREE.MathUtils.lerp(rShX, -0.52 + typeR * 0.025, cw);
+        lShZ = THREE.MathUtils.lerp(lShZ, -0.1, cw);
+        rShZ = THREE.MathUtils.lerp(rShZ, 0.1, cw);
+        lElbX = THREE.MathUtils.lerp(lElbX, -0.96 + typeL * 0.06, cw);
+        rElbX = THREE.MathUtils.lerp(rElbX, -0.96 + typeR * 0.06, cw);
+      }
+
+      // Smartphone texting or calling naturally
+      const isPhoneCall = actLower.includes('gọi điện');
+      if (anim.phoneWeight > 0.02) {
+        const phw = anim.phoneWeight;
+        if (isPhoneCall) {
+          rShX = THREE.MathUtils.lerp(rShX, -0.88, phw);
+          rShZ = THREE.MathUtils.lerp(rShZ, 0.14, phw);
+          rElbX = THREE.MathUtils.lerp(rElbX, -1.48, phw);
+        } else {
+          rShX = THREE.MathUtils.lerp(rShX, -0.62, phw);
+          rShZ = THREE.MathUtils.lerp(rShZ, 0.18, phw);
+          rElbX = THREE.MathUtils.lerp(rElbX, -1.16 + Math.sin(t * 5.0 + cit.id) * 0.03, phw);
+        }
+      }
+
+      // Carpentry at Real Workbench: left hand steadies plank, right hand strikes squarely downward!
+      if (anim.craftWeight > 0.02) {
+        const crw = anim.craftWeight;
+        rShX = THREE.MathUtils.lerp(rShX, -0.78 - craftArc * 0.56, crw);
+        rShZ = THREE.MathUtils.lerp(rShZ, -0.08, crw);
+        rElbX = THREE.MathUtils.lerp(rElbX, -0.62 + craftArc * 0.36, crw);
+        lShX = THREE.MathUtils.lerp(lShX, -0.56, crw);
+        lShZ = THREE.MathUtils.lerp(lShZ, -0.1, crw);
+        lElbX = THREE.MathUtils.lerp(lElbX, -0.78, crw);
+      }
+
+      // Painting at Real Artist Easel: calm painterly strokes on canvas!
+      if (anim.artWeight > 0.02) {
+        const aw = anim.artWeight;
+        const brushSweepX = Math.sin(t * 2.2 + cit.id);
+        const brushSweepZ = Math.cos(t * 1.7 + cit.id * 1.5);
+        rShX = THREE.MathUtils.lerp(rShX, -0.78 + brushSweepX * 0.14, aw);
+        rShZ = THREE.MathUtils.lerp(rShZ, -0.06 + brushSweepZ * 0.14, aw);
+        rElbX = THREE.MathUtils.lerp(rElbX, -0.58 + brushSweepX * 0.1, aw);
+        lShX = THREE.MathUtils.lerp(lShX, -0.52, aw);
+        lShZ = THREE.MathUtils.lerp(lShZ, 0.1, aw);
+        lElbX = THREE.MathUtils.lerp(lElbX, -0.96, aw);
+      }
+
+      // Petting companion dog or cat
       if (anim.crouchWeight > 0.02) {
         const pw = anim.crouchWeight;
-        const petStroke = Math.sin(this.elapsed * 5.8 + cit.id);
-        rShX += (-0.78 + petStroke * 0.22) * pw;
-        rElbX += (-0.42 + petStroke * 0.18) * pw;
-        lShX += -0.28 * pw;
-        lElbX += -0.45 * pw;
+        const petStroke = Math.sin(t * 4.5 + cit.id);
+        rShX = THREE.MathUtils.lerp(rShX, -0.72 + petStroke * 0.18, pw);
+        rElbX = THREE.MathUtils.lerp(rElbX, -0.38 + petStroke * 0.14, pw);
+        lShX = THREE.MathUtils.lerp(lShX, -0.25, pw);
+        lElbX = THREE.MathUtils.lerp(lElbX, -0.4, pw);
       }
 
-      // Singing & folk music gentle rhythmic sway
+      // Acoustic Guitar Strumming
       if (anim.singWeight > 0.02) {
         const sw = anim.singWeight;
-        const beat = Math.sin(this.elapsed * 3.8 + cit.id);
-        lShX += (-0.48 + beat * 0.2) * sw;
-        rShX += (-0.48 - beat * 0.2) * sw;
-        lShZ += (0.24 + beat * 0.1) * sw;
-        rShZ -= (0.24 - beat * 0.1) * sw;
-        lElbX += -0.76 * sw;
-        rElbX += -0.76 * sw;
+        const strum = Math.sin(t * 8.4 + cit.id);
+        rShX = THREE.MathUtils.lerp(rShX, -0.5 + strum * 0.05, sw);
+        rShZ = THREE.MathUtils.lerp(rShZ, 0.24, sw);
+        rElbX = THREE.MathUtils.lerp(rElbX, -1.08 + strum * 0.18, sw);
+        lShX = THREE.MathUtils.lerp(lShX, -0.66, sw);
+        lShZ = THREE.MathUtils.lerp(lShZ, -0.14, sw);
+        lElbX = THREE.MathUtils.lerp(lElbX, -1.12, sw);
       }
 
-      // Cold weather arm huddle when standing still in snow
-      if (isCold && idleW > 0.45 && anim.workWeight < 0.2 && anim.singWeight < 0.2) {
-        const huddle = idleW * 0.65;
-        lShX += -0.35 * huddle;
-        rShX += -0.35 * huddle;
-        lShZ -= 0.14 * huddle;
-        rShZ += 0.14 * huddle;
-        lElbX += -0.82 * huddle;
-        rElbX += -0.82 * huddle;
+      if (showLantern) {
+        lShX = THREE.MathUtils.lerp(lShX, -0.52 + Math.sin(sp) * 0.06 * w, 0.85);
+        lShZ = 0.1;
+        lElbX = -0.62;
       }
 
-      // Holding umbrella in rain cleanly with right hand!
-      if (isRain) {
-        rShX = -0.68 + Math.sin(sp) * 0.06 * w;
+      const useWalkingCane =
+        isElder &&
+        !isRain &&
+        !showFishing &&
+        !showDesk &&
+        !showPhone &&
+        !showWorkbench &&
+        !showEasel &&
+        !showGardenPlot &&
+        !showEatTools &&
+        !showGuitar &&
+        !showWorkTable;
+      if (useWalkingCane) {
+        rShX = -0.32 + Math.sin(sp) * 0.16 * w;
         rShZ = -0.08;
-        rElbX = -0.85;
+        rElbX = -0.42 + Math.max(0, Math.sin(sp)) * 0.1 * w;
+      }
+
+      if (isRain) {
+        rShX = -0.66 + Math.sin(sp) * 0.05 * w;
+        rShZ = -0.08;
+        rElbX = -0.82;
       }
 
       rig.leftShoulder.rotation.set(lShX, 0, lShZ);
@@ -3412,31 +4547,199 @@ export class ValleySceneController {
       rig.leftElbow.rotation.x = lElbX;
       rig.rightElbow.rotation.x = rElbX;
 
-      // 5. Expressive Head: curiosity glances, conversational nods, emotional droop, stargazing!
+      // 5. Natural Expressive Head Tracking
       const isStargazing = actLower.includes('ngắm sao') || actLower.includes('đom đóm');
+      const focusSuppression = Math.max(
+        anim.codeWeight,
+        anim.phoneWeight,
+        anim.craftWeight,
+        anim.artWeight,
+        anim.fishWeight,
+        anim.workWeight
+      );
       const targetHeadYaw =
-        anim.glanceYaw * (1 - anim.sleepWeight) +
-        Math.sin(this.elapsed * 2.8 + cit.id) * 0.12 * anim.talkWeight;
+        anim.glanceYaw * (1 - focusSuppression * 0.78) +
+        Math.sin(t * 2.2 + cit.id) * 0.1 * anim.talkWeight +
+        Math.sin(t * 1.6 + cit.id) * 0.07 * anim.artWeight +
+        Math.sin(t * 9.5 + cit.id) * 0.1 * anim.angryWeight;
       const targetHeadPitch =
-        (isStargazing ? -0.28 : 0) +
-        anim.sleepWeight * 0.36 +
+        (isStargazing ? -0.24 : 0) +
         anim.crouchWeight * 0.24 +
-        anim.workWeight * 0.18 +
-        Math.sin(this.elapsed * 6.4 + cit.id) * 0.09 * anim.talkWeight +
-        Math.sin(this.elapsed * 3.8 + cit.id) * 0.06 * anim.singWeight +
-        anim.glancePitch * (1 - anim.sleepWeight);
+        anim.workWeight * 0.22 +
+        anim.codeWeight * 0.24 +
+        anim.phoneWeight * (isPhoneCall ? 0.04 : 0.26) +
+        anim.craftWeight * 0.24 +
+        anim.artWeight * 0.08 +
+        anim.fishWeight * (0.2 - fishReel * 0.22) +
+        anim.gardenWeight * (0.26 * gardenPouring) +
+        anim.eatWeight * (0.12 + eatLift * 0.1) +
+        Math.sin(t * 4.5 + cit.id) * 0.06 * anim.talkWeight +
+        anim.glancePitch * (1 - focusSuppression * 0.75) -
+        (isElder ? 0.06 : 0);
       const targetHeadRoll =
-        Math.sin(this.elapsed * 1.9 + cit.id) * 0.07 * (anim.talkWeight + anim.crouchWeight) +
-        Math.cos(this.elapsed * 2.4 + cit.id) * 0.08 * anim.singWeight +
-        Math.cos(sp) * 0.03 * w;
+        Math.sin(t * 1.8 + cit.id) * 0.05 * anim.talkWeight +
+        (isPhoneCall ? -0.12 * anim.phoneWeight : 0);
 
-      rig.headGroup.rotation.y = THREE.MathUtils.damp(rig.headGroup.rotation.y, targetHeadYaw, 5.2, safeDt);
-      rig.headGroup.rotation.x = THREE.MathUtils.damp(rig.headGroup.rotation.x, targetHeadPitch, 5.2, safeDt);
-      rig.headGroup.rotation.z = THREE.MathUtils.damp(rig.headGroup.rotation.z, targetHeadRoll, 5.2, safeDt);
+      rig.headGroup.rotation.y = THREE.MathUtils.damp(rig.headGroup.rotation.y, targetHeadYaw, 6.0, safeDt);
+      rig.headGroup.rotation.x = THREE.MathUtils.damp(rig.headGroup.rotation.x, targetHeadPitch, 6.0, safeDt);
+      rig.headGroup.rotation.z = THREE.MathUtils.damp(rig.headGroup.rotation.z, targetHeadRoll, 6.0, safeDt);
+
+      // Animate Fishing Scene Prop (only when genuinely fishing near water!)
+      rig.fishingRodProp.visible = showFishing;
+      rig.fishingSceneProp.visible = showFishing;
+      if (showFishing) {
+        const ripScale =
+          fishBite > 0 || fishReel > 0
+            ? 1.0 + ((t * 2.5) % 1) * 1.05
+            : 0.75 + ((t * 0.7 + cit.id * 0.1) % 1) * 0.7;
+        rig.fishingRipple.scale.set(ripScale, ripScale, 1);
+        rig.fishingBobber.position.y =
+          fishBite > 0
+            ? -0.04 + Math.sin(t * 24) * 0.035
+            : fishReel > 0
+              ? 0.06 + fishReel * 0.32
+              : 0.03 + Math.sin(t * 3.8 + cit.id) * 0.02;
+        rig.fishingBobber.rotation.z = fishBite > 0 ? Math.sin(t * 18) * 0.35 : Math.sin(t * 2.2) * 0.1;
+
+        if (fishReel > 0.08 && fishReel < 0.92) {
+          rig.fishingFish.visible = true;
+          const arc = Math.sin(fishReel * Math.PI);
+          rig.fishingFish.position.set(
+            Math.sin(fishReel * Math.PI * 2) * 0.06,
+            0.08 + arc * 0.65,
+            -fishReel * 0.5
+          );
+          rig.fishingFish.rotation.set(-0.7 + fishReel * 1.4, Math.sin(t * 20) * 0.25, 0);
+        } else {
+          rig.fishingFish.visible = false;
+        }
+      }
+
+      // Grounded Activity Micro-Particles (splashes at water, droplets on garden bed, sparks on workbench, steam over food!)
+      anim.fxCooldown -= safeDt;
+      if (anim.fxCooldown <= 0) {
+        const fwdX = Math.sin(anim.yaw);
+        const fwdZ = Math.cos(anim.yaw);
+        const baseX = rig.root.position.x;
+        const baseY = rig.root.position.y;
+        const baseZ = rig.root.position.z;
+        const sc = rig.currentScale;
+
+        if (showFishing && (fishBite > 0.1 || (fishReel > 0.08 && fishReel < 0.6))) {
+          anim.fxCooldown = 0.11;
+          const sxPos = baseX + fwdX * 1.02 * sc;
+          const szPos = baseZ + fwdZ * 1.02 * sc;
+          this.spawnActivityFx(
+            sxPos + (Math.random() - 0.5) * 0.16,
+            baseY + 0.12,
+            szPos + (Math.random() - 0.5) * 0.16,
+            (Math.random() - 0.5) * 1.0,
+            1.2 + Math.random() * 0.8,
+            (Math.random() - 0.5) * 1.0,
+            0.74,
+            0.94,
+            1.0,
+            0.5,
+            4.2
+          );
+        } else if (showGardenPlot && gardenPouring > 0.5) {
+          anim.fxCooldown = 0.09;
+          const px = baseX + fwdX * 0.62 * sc + (Math.random() - 0.5) * 0.14;
+          const pz = baseZ + fwdZ * 0.62 * sc + (Math.random() - 0.5) * 0.14;
+          this.spawnActivityFx(
+            px,
+            baseY + 0.58 * sc,
+            pz,
+            fwdX * 0.32 + (Math.random() - 0.5) * 0.18,
+            0.05,
+            fwdZ * 0.32 + (Math.random() - 0.5) * 0.18,
+            0.48,
+            0.88,
+            1.0,
+            0.45,
+            3.8
+          );
+        } else if (showWorkbench && craftCycle >= 0.62 && craftCycle <= 0.72) {
+          anim.fxCooldown = 0.22;
+          const sxPos = baseX + fwdX * 0.48 * sc;
+          const szPos = baseZ + fwdZ * 0.48 * sc;
+          for (let k = 0; k < 3; k++) {
+            this.spawnActivityFx(
+              sxPos,
+              baseY + 0.68 * sc,
+              szPos,
+              (Math.random() - 0.5) * 1.6,
+              0.9 + Math.random() * 0.8,
+              (Math.random() - 0.5) * 1.6,
+              1.0,
+              0.84,
+              0.32,
+              0.38,
+              4.6
+            );
+          }
+        } else if (showEatTools) {
+          anim.fxCooldown = 0.32;
+          this.spawnActivityFx(
+            baseX + fwdX * 0.24 * sc,
+            baseY + 0.82 * sc,
+            baseZ + fwdZ * 0.24 * sc,
+            (Math.random() - 0.5) * 0.1,
+            0.55,
+            (Math.random() - 0.5) * 0.1,
+            0.98,
+            0.95,
+            0.88,
+            0.8,
+            -0.2
+          );
+        } else if (showGuitar) {
+          anim.fxCooldown = 0.32;
+          this.spawnActivityFx(
+            baseX + fwdX * 0.24 * sc,
+            baseY + 1.02 * sc,
+            baseZ + fwdZ * 0.24 * sc,
+            (Math.random() - 0.5) * 0.25,
+            0.75,
+            (Math.random() - 0.5) * 0.25,
+            1.0,
+            0.84,
+            0.38,
+            0.9,
+            -0.18
+          );
+        } else {
+          anim.fxCooldown = 0.35;
+        }
+      }
+
+      // Toggle grounded furniture & handheld props cleanly (ZERO floating laptops!)
+      rig.childCap.visible = isChild && cit.age >= 4 && cit.id % 5 !== 0;
+      rig.youthScarf.visible = isYouth && !isCold;
+      rig.adultTrim.visible = isAdult;
+      rig.elderGlasses.visible = isElder;
+      rig.elderCane.visible = useWalkingCane;
+
+      rig.laptopProp.visible = false; // Laptop now sits solidly on workDeskProp!
+      rig.workDeskProp.visible = showDesk;
+      rig.workbenchProp.visible = showWorkbench;
+      rig.gardenPlotProp.visible = showGardenPlot;
+      rig.easelProp.visible = showEasel;
+      rig.workTableProp.visible = showWorkTable;
+
+      rig.phoneProp.visible = showPhone;
+      rig.craftToolProp.visible = showWorkbench;
+      rig.artBrushProp.visible = showEasel;
+      rig.artPaletteProp.visible = showEasel;
+      rig.wateringCanProp.visible = showGardenPlot;
+      rig.foodBowlProp.visible = showEatTools;
+      rig.spoonProp.visible = showEatTools;
+      rig.guitarProp.visible = showGuitar;
+      rig.lanternProp.visible = showLantern;
 
       rig.scarf.visible = isCold;
       rig.umbrella.visible = isRain;
-      rig.selectionRing.visible = cit.id === selectedId;
+      rig.selectionRing.visible = isSelectedCitizen;
       rig.officialBadge.visible = govIds.has(cit.id);
       rig.ballotMarker.visible = !cit.hasVotedCurrentRound && cit.age >= 15;
       if (rig.ballotMarker.visible) {
@@ -3444,10 +4747,109 @@ export class ValleySceneController {
         rig.ballotMarker.position.y = 1.84 + Math.sin(this.elapsed * 3.6 + cit.id) * 0.09;
       }
 
-      const isElderNow = cit.stage === 'Cao tuổi';
-      if (rig.isElderHair !== isElderNow) {
-        rig.isElderHair = isElderNow;
-        rig.hairMat.color.setHex(isElderNow ? 0xe8edf2 : rig.baseHairHex);
+      // Expressive 3D overhead emotion icon + visual aura/sparks for angry, envious, and greedy states
+      const overheadKind: 'none' | 'angry' | 'envious' | 'greedy' =
+        emoType === 'angry' || emoType === 'envious' || emoType === 'greedy'
+          ? emoType
+          : 'none';
+      if (overheadKind === 'none') {
+        rig.emotionEffectGroup.visible = false;
+        rig.activeOverheadEmotion = 'none';
+      } else {
+        rig.emotionEffectGroup.visible = true;
+        if (rig.activeOverheadEmotion !== overheadKind) {
+          rig.activeOverheadEmotion = overheadKind;
+          const mats = getSharedOverheadEmotionMaterials();
+          rig.emotionSprite.material = mats.sprite[overheadKind];
+          rig.emotionHalo.material = mats.halo[overheadKind];
+          for (let s = 0; s < rig.emotionSparks.length; s++) {
+            rig.emotionSparks[s].material = mats.spark[overheadKind];
+          }
+        }
+
+        const baseY = rig.ballotMarker.visible ? 2.28 : 1.98;
+        const t = this.elapsed;
+        if (overheadKind === 'angry') {
+          // Fiery rapid jitter + pulsing crimson aura + rising angry sparks
+          const jitterX = Math.sin(t * 28 + cit.id * 1.7) * 0.028;
+          const jitterZ = Math.cos(t * 24 + cit.id * 2.3) * 0.022;
+          rig.emotionEffectGroup.position.set(
+            jitterX,
+            baseY + Math.sin(t * 7.5 + cit.id) * 0.06,
+            jitterZ
+          );
+          const pulse = 0.48 + Math.sin(t * 14 + cit.id) * 0.05;
+          rig.emotionSprite.scale.set(pulse, pulse, 1);
+          rig.emotionHalo.rotation.z = t * 4.5;
+          const haloScale = 1.0 + Math.sin(t * 12) * 0.14;
+          rig.emotionHalo.scale.set(haloScale, haloScale, 1);
+          for (let s = 0; s < rig.emotionSparks.length; s++) {
+            const cyc = (t * 1.9 + s * 0.33 + cit.id * 0.13) % 1;
+            const ang = s * 2.1 + t * 3.4;
+            const rad = 0.16 + cyc * 0.12;
+            rig.emotionSparks[s].position.set(
+              Math.cos(ang) * rad,
+              -0.12 + cyc * 0.42,
+              Math.sin(ang) * rad
+            );
+            rig.emotionSparks[s].scale.setScalar(Math.max(0.2, 1.15 - cyc));
+            rig.emotionSparks[s].rotation.y = t * 6;
+          }
+        } else if (overheadKind === 'envious') {
+          // Eerie slow emerald sway + squinting pulse + orbiting jealous wisps
+          rig.emotionEffectGroup.position.set(
+            Math.sin(t * 2.4 + cit.id) * 0.04,
+            baseY + Math.sin(t * 3.1 + cit.id) * 0.08,
+            0
+          );
+          const pulse = 0.45 + Math.sin(t * 4.6 + cit.id) * 0.035;
+          rig.emotionSprite.scale.set(pulse, pulse, 1);
+          rig.emotionHalo.rotation.z = -t * 1.6;
+          const haloScale = 0.96 + Math.sin(t * 3.8) * 0.1;
+          rig.emotionHalo.scale.set(haloScale, haloScale, 1);
+          for (let s = 0; s < rig.emotionSparks.length; s++) {
+            const ang = t * 2.2 + s * ((Math.PI * 2) / 3) + cit.id;
+            rig.emotionSparks[s].position.set(
+              Math.cos(ang) * 0.24,
+              -0.04 + Math.sin(t * 3.5 + s * 1.7) * 0.12,
+              Math.sin(ang) * 0.24
+            );
+            rig.emotionSparks[s].scale.setScalar(0.85 + Math.sin(t * 5 + s) * 0.25);
+            rig.emotionSparks[s].rotation.y = -t * 3;
+          }
+        } else {
+          // Greedy: gleaming golden bounce + brisk spinning halo + sparkling coin glints
+          rig.emotionEffectGroup.position.set(
+            0,
+            baseY + Math.abs(Math.sin(t * 4.4 + cit.id)) * 0.1,
+            0
+          );
+          const pulse = 0.46 + Math.sin(t * 6.5 + cit.id) * 0.04;
+          rig.emotionSprite.scale.set(pulse, pulse, 1);
+          rig.emotionHalo.rotation.z = t * 3.2;
+          rig.emotionHalo.scale.set(1.04, 1.04, 1);
+          for (let s = 0; s < rig.emotionSparks.length; s++) {
+            const ang = t * 3.6 + s * ((Math.PI * 2) / 3) + cit.id;
+            const bob = Math.sin(t * 6.0 + s * 2.1) * 0.14;
+            rig.emotionSparks[s].position.set(
+              Math.cos(ang) * 0.25,
+              bob,
+              Math.sin(ang) * 0.25
+            );
+            rig.emotionSparks[s].scale.setScalar(0.95 + Math.sin(t * 8 + s) * 0.3);
+            rig.emotionSparks[s].rotation.y = t * 7;
+          }
+        }
+      }
+
+      // Smooth natural hair graying from age 48 -> full silver at 62+ (zero allocations!)
+      const grayFactor =
+        cit.age < 48 ? 0 : cit.age >= 62 ? 1 : (cit.age - 48) / 14;
+      if (Math.abs(rig.lastHairGrayFactor - grayFactor) > 0.02 || rig.isElderHair !== isElder) {
+        rig.lastHairGrayFactor = grayFactor;
+        rig.isElderHair = isElder;
+        _hairBaseColor.setHex(rig.baseHairHex).lerp(_hairSilverColor, grayFactor);
+        rig.hairMat.color.copy(_hairBaseColor);
       }
 
       // Sync Owner-Bound 3D Companion Pet (Chó / Mèo walking & playing right alongside their owner!)
@@ -3469,6 +4871,7 @@ export class ValleySceneController {
           this.companionPets.set(cit.id, petRig);
           this.scene.add(petRig.root);
         }
+        petRig.root.visible = true;
 
         const isPlaying =
           (cit.petPlayTimer ?? 0) > 0 ||
@@ -4209,6 +5612,17 @@ export class ValleySceneController {
       this.civilization3D.update(world, this.elapsed, 1 - daylight);
     }
 
+    if (this.transportSystem) {
+      this.transportSystem.update(
+        world,
+        dt,
+        this.elapsed,
+        1 - daylight,
+        this.windUniforms.uWindStrength.value,
+        this.citizenWorldPositions
+      );
+    }
+
     // Animate drifting fluffy clouds
     for (let i = 0; i < this.clouds.length; i++) {
       const c = this.clouds[i];
@@ -4682,7 +6096,8 @@ export class ValleySceneController {
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
     _projVec.copy(rig.root.position);
-    _projVec.y += cit.stage === 'Trẻ em' ? 1.65 : 2.15;
+    const tagScale = Math.max(0.42, rig.currentScale || 1.0);
+    _projVec.y += 2.15 * tagScale;
     _projVec.project(this.camera);
 
     const sx = ((_projVec.x + 1) / 2) * width;
@@ -4728,8 +6143,8 @@ export class ValleySceneController {
     this.stopFollowing();
     if (preset === 'overview') {
       this.activeCameraGoal = {
-        pos: new THREE.Vector3(22, 18.5, 24),
-        target: new THREE.Vector3(0, 1.2, 0),
+        pos: new THREE.Vector3(28, 22.5, 32),
+        target: new THREE.Vector3(0, 1.2, 2.5),
       };
     } else if (preset === 'plaza') {
       const p = gridToWorld(9.6, 8.8, new THREE.Vector3());
@@ -4740,8 +6155,18 @@ export class ValleySceneController {
     } else if (preset === 'bay') {
       const p = gridToWorld(15.2, 9.8, new THREE.Vector3());
       this.activeCameraGoal = {
-        pos: new THREE.Vector3(p.x + 12.5, p.y + 8.0, p.z + 11.5),
-        target: new THREE.Vector3(p.x, p.y + 0.6, p.z),
+        pos: new THREE.Vector3(p.x + 18.0, p.y + 9.5, p.z + 14.0),
+        target: new THREE.Vector3(p.x + 6.0, p.y + 0.6, p.z),
+      };
+    } else if (preset === 'airport') {
+      this.activeCameraGoal = {
+        pos: new THREE.Vector3(12.0, 14.5, 48.0),
+        target: new THREE.Vector3(-4.0, 1.8, 31.0),
+      };
+    } else if (preset === 'harbor') {
+      this.activeCameraGoal = {
+        pos: new THREE.Vector3(39.0, 12.0, 16.5),
+        target: new THREE.Vector3(25.5, 1.0, 4.5),
       };
     } else if (preset === 'spaceport') {
       this.activeCameraGoal = {
@@ -4892,7 +6317,9 @@ export class ValleySceneController {
       const world = this.callbacks.getWorld();
 
       this.syncCitizens(world, dt);
+      this.updateActivityFx(dt);
       this.updateAtmosphereAndSeason(world, dt);
+      this.updateFireworks(world, dt);
       this.updateCameraTransitions(dt);
       this.controls.update();
 
@@ -4950,6 +6377,12 @@ export class ValleySceneController {
     disposeParticleObj(this.sunMotePoints);
     disposeParticleObj(this.fireflyPoints);
     disposeParticleObj(this.starPoints);
+    disposeParticleObj(this.fireworkSparkPoints);
+    disposeParticleObj(this.fireworkRocketPoints);
+    disposeParticleObj(this.activityFxPoints);
+    if (this.transportSystem) {
+      this.transportSystem.dispose();
+    }
     this.buildCtx.citizenShadowMat.dispose();
     this.buildCtx.citizenFaceMat.dispose();
     this.buildCtx.warmHaloMaterials.forEach((m) => m.dispose());

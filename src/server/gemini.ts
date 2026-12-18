@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 function createClient() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -43,6 +43,12 @@ export function formatGeminiError(error: unknown): { status: number; message: st
       message: raw.includes('API_KEY')
         ? 'Khóa API không hợp lệ. Vui lòng kiểm tra trong Settings > Secrets.'
         : `Yêu cầu không hợp lệ: ${raw}`,
+    };
+  }
+  if (status === 503 || /UNAVAILABLE|high demand/i.test(raw)) {
+    return {
+      status: 503,
+      message: 'Máy chủ Gemini AI đang tạm quá tải trong giây lát. Bạn hãy bấm thử lại sau vài giây nhé.',
     };
   }
   return {
@@ -354,5 +360,263 @@ export async function generateValleyMusic(params: {
     audioDataUrl: `data:${mimeType};base64,${audioBase64}`,
     lyrics: lyrics.trim(),
     model,
+  };
+}
+
+const VALID_LANDMARKS = [
+  'plaza',
+  'farm',
+  'market',
+  'lab',
+  'school',
+  'clinic',
+  'homes_west',
+  'homes_east',
+] as const;
+
+export type ValidLandmarkId = (typeof VALID_LANDMARKS)[number];
+
+/**
+ * Independent AI mind reasoning for a citizen (gemini-4-hydrogen, structured JSON).
+ * Gives a citizen genuine autonomous thought, intention, destination choice, and spoken remark
+ * shaped by their personality traits, emotion, weather, memories, and current valley context.
+ */
+export async function generateCitizenAutonomousThought(params: {
+  citizenName: string;
+  age: number;
+  stage: string;
+  job: string;
+  civicOfficeTitle?: string | null;
+  personality: string;
+  traits: { extraversion: number; optimism: number; ambition: number };
+  emotion: { label: string; intensity: number; cause: string };
+  weather: string;
+  season: string;
+  day: number;
+  timeLabel: string;
+  homeName: string;
+  wealth: number;
+  economicTier: string;
+  relationshipStatus: string;
+  partnerName?: string | null;
+  petSummary?: string | null;
+  currentActivity: string;
+  recentActivities: string[];
+  recentMilestones: string[];
+  activeLaws: string[];
+  electionTitle?: string | null;
+}) {
+  const ai = createClient();
+
+  const extDesc =
+    params.traits.extraversion >= 65
+      ? `Hướng ngoại (${params.traits.extraversion}/100)`
+      : params.traits.extraversion <= 35
+        ? `Hướng nội (${params.traits.extraversion}/100)`
+        : `Cân bằng hướng nội/ngoại (${params.traits.extraversion}/100)`;
+  const optDesc =
+    params.traits.optimism >= 65
+      ? `Lạc quan (${params.traits.optimism}/100)`
+      : params.traits.optimism <= 35
+        ? `Thận trọng/Bi quan (${params.traits.optimism}/100)`
+        : `Thực tế (${params.traits.optimism}/100)`;
+  const ambDesc =
+    params.traits.ambition >= 65
+      ? `Tham vọng (${params.traits.ambition}/100)`
+      : params.traits.ambition <= 35
+        ? `Thỏa mãn/An nhiên (${params.traits.ambition}/100)`
+        : `Cầu tiến vừa phải (${params.traits.ambition}/100)`;
+
+  const prompt = [
+    `Hãy suy luận hoàn toàn ĐỘC LẬP với tư cách là cư dân "${params.citizenName}" (${params.age} tuổi, ${params.stage}, nghề: ${params.job}${params.civicOfficeTitle ? `, chức vụ dân bầu: ${params.civicOfficeTitle}` : ''}) sống tự do tại Thung Lũng Nắng Xanh.`,
+    `Tính cách & chỉ số tâm lý: ${params.personality} | ${extDesc} | ${optDesc} | ${ambDesc}.`,
+    `Hoàn cảnh hiện tại: Ngày ${params.day} (${params.timeLabel}, Mùa ${params.season}, thời tiết: ${params.weather}), sống tại ${params.homeName}, tài chính ${params.wealth} Đồng Nắng (${params.economicTier}), tình cảm: ${params.relationshipStatus}${params.partnerName ? ` với ${params.partnerName}` : ''}${params.petSummary ? `, thú cưng: ${params.petSummary}` : ''}.`,
+    `Cảm xúc hiện tại: ${params.emotion.label} (${params.emotion.intensity}%) — ${params.emotion.cause}.`,
+    `Đang làm: ${params.currentActivity}.`,
+    params.recentActivities.length > 0
+      ? `Các hoạt động gần đây hôm nay: ${params.recentActivities.slice(0, 4).join(' ; ')}.`
+      : '',
+    params.recentMilestones.length > 0
+      ? `Ký ức nổi bật trong đời: ${params.recentMilestones.slice(-3).join(' ; ')}.`
+      : '',
+    params.activeLaws.length > 0
+      ? `Luật hiện hành tôn trọng: ${params.activeLaws.slice(0, 3).join(' ; ')}.`
+      : '',
+    params.electionTitle && params.age >= 15 ? `Kỳ bầu cử đang mở: ${params.electionTitle}.` : '',
+    params.age <= 1
+      ? `LƯU Ý ĐỘ TUỔI: Đây là EM BÉ SƠ SINH (${params.age} tuổi), chưa biết nói sõi hay đi làm. Hãy viết cảm nhận giác quan ngây thơ, hồn nhiên của bé (hơi ấm cha mẹ, mùi sữa, ánh nắng, tiếng hát ru) và CHỈ chọn địa điểm ở nhà (homes_west hoặc homes_east).`
+      : params.age <= 3
+        ? `LƯU Ý ĐỘ TUỔI: Đây là BÉ TẬP ĐI (${params.age} tuổi), nói bi bô ngây ngô, luôn quanh quẩn bên cha mẹ ở nhà, không đi làm hay bàn chuyện người lớn. Chọn địa điểm ở nhà (homes_west hoặc homes_east).`
+        : `Hãy tự suy nghĩ như một con người thật (không hề biết mình đang ở trong mô phỏng), viết hoàn toàn bằng tiếng Việt tự nhiên, chân thật, giàu cảm xúc riêng phù hợp với bộ chỉ số tính cách ở trên.`,
+    `Chọn 1 địa điểm phù hợp nhất trong danh sách: plaza (Quảng trường & Hòm phiếu), farm (Nhà kính & Nông trại), market (Chợ ven sông), lab (Viện sáng chế), school (Trường học rừng), clinic (Trạm y tế thảo mộc), homes_west (Khu nhà đồi tây), homes_east (Khu nhà ven sông đông).`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: prompt,
+    config: {
+      systemInstruction:
+        'Bạn là dòng suy nghĩ nội tâm độc lập của một cư dân sống tại Thung Lũng Nắng Xanh. Luôn trả về JSON hợp lệ theo schema. Giọng văn tự nhiên, đời thường, không dùng markdown hay ký tự thừa. Suy nghĩ nội tâm tối đa 2 câu ngắn; hoạt động tối đa 10 từ; lời nói thành tiếng tối đa 16 từ.',
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          innerThought: {
+            type: Type.STRING,
+            description: 'Suy nghĩ nội tâm ngôi thứ nhất (1-2 câu tiếng Việt chân thật).',
+          },
+          dailyIntention: {
+            type: Type.STRING,
+            description: 'Dự định cá nhân ngắn gọn trong ngày (1 câu ngắn).',
+          },
+          chosenActivity: {
+            type: Type.STRING,
+            description: 'Hành động cụ thể cư dân tự quyết định làm tiếp theo (4-10 từ).',
+          },
+          chosenLandmark: {
+            type: Type.STRING,
+            description:
+              'Một trong: plaza, farm, market, lab, school, clinic, homes_west, homes_east.',
+          },
+          spokenLine: {
+            type: Type.STRING,
+            description: 'Một câu nói tự nhiên buột miệng hoặc nói với hàng xóm (tối đa 16 từ).',
+          },
+        },
+        required: [
+          'innerThought',
+          'dailyIntention',
+          'chosenActivity',
+          'chosenLandmark',
+          'spokenLine',
+        ],
+      },
+    },
+  });
+
+  const raw = (response.text ?? '').trim();
+  const parsed = JSON.parse(raw) as {
+    innerThought?: string;
+    dailyIntention?: string;
+    chosenActivity?: string;
+    chosenLandmark?: string;
+    spokenLine?: string;
+  };
+
+  const landmark = VALID_LANDMARKS.includes(parsed.chosenLandmark as ValidLandmarkId)
+    ? (parsed.chosenLandmark as ValidLandmarkId)
+    : 'plaza';
+
+  return {
+    innerThought: String(parsed.innerThought || '').trim().slice(0, 280),
+    dailyIntention: String(parsed.dailyIntention || '').trim().slice(0, 200),
+    chosenActivity: String(parsed.chosenActivity || '').trim().slice(0, 100),
+    chosenLandmark: landmark,
+    spokenLine: String(parsed.spokenLine || '').trim().slice(0, 140),
+  };
+}
+
+/**
+ * Daily 1-sentence AI personal diary reflection synthesized from a citizen's milestones,
+ * daily events, personality traits, and current emotion (gemini-4-hydrogen).
+ */
+export async function generateCitizenDailyDiary(params: {
+  citizenName: string;
+  age: number;
+  job: string;
+  personality: string;
+  traits: { extraversion: number; optimism: number; ambition: number };
+  emotion: { label: string; intensity: number; cause: string };
+  day: number;
+  season: string;
+  weather: string;
+  dayActivities: string[];
+  milestones: string[];
+  recentMemories: string[];
+  partnerName?: string | null;
+  petSummary?: string | null;
+}) {
+  const ai = createClient();
+
+  const prompt = [
+    `Hãy viết một dòng nhật ký cá nhân của cư dân "${params.citizenName}" (${params.age} tuổi, nghề ${params.job}, tính cách: ${params.personality}) vào Ngày ${params.day}, Mùa ${params.season} (thời tiết: ${params.weather}).`,
+    `Chỉ số tính cách: Hướng ngoại ${params.traits.extraversion}/100, Lạc quan ${params.traits.optimism}/100, Tham vọng ${params.traits.ambition}/100.`,
+    `Cảm xúc nổi bật hôm nay: ${params.emotion.label} (${params.emotion.intensity}%) — ${params.emotion.cause}.`,
+    params.partnerName ? `Bạn đời/Người yêu: ${params.partnerName}.` : '',
+    params.petSummary ? `Thú cưng: ${params.petSummary}.` : '',
+    params.dayActivities.length > 0
+      ? `Hoạt động đã làm trong ngày: ${params.dayActivities.slice(0, 6).join(' ; ')}.`
+      : 'Hoạt động trong ngày: Sinh hoạt thường nhật quanh thung lũng.',
+    params.milestones.length > 0
+      ? `Các cột mốc (milestones) quan trọng trong đời: ${params.milestones.slice(-4).join(' ; ')}.`
+      : '',
+    params.recentMemories.length > 0
+      ? `Ký ức gần đây: ${params.recentMemories.slice(0, 4).join(' ; ')}.`
+      : '',
+    params.age <= 1
+      ? `Yêu cầu: Vì bé mới ${params.age} tuổi (sơ sinh), hãy viết ĐÚNG 1 câu ngắn dễ thương như sổ tay cha mẹ ghi hộ hoặc cảm nhận ngây thơ đầu đời của bé về hơi ấm gia đình, giấc ngủ ngoan hoặc tiếng hát ru trong ngày.`
+      : params.age <= 3
+        ? `Yêu cầu: Vì bé mới ${params.age} tuổi (tập đi), hãy viết ĐÚNG 1 câu ngắn hồn nhiên, trong trẻo về những bước chập chững, niềm vui chơi đồ gỗ hay vòng tay cha mẹ hôm nay.`
+        : `Yêu cầu: Viết ĐÚNG 1 câu ngắn giàu cảm xúc, sâu sắc, ngôi thứ nhất ("Mình..." hoặc "Hôm nay..."), thể hiện rõ tính cách (${params.traits.optimism < 40 ? 'hơi trầm tư/thận trọng' : params.traits.optimism > 65 ? 'tươi sáng/lạc quan' : 'chân thành'}, ${params.traits.extraversion < 40 ? 'hướng nội, sâu lắng' : params.traits.extraversion > 65 ? 'cởi mở, gắn kết cộng đồng' : 'hài hòa'}) và phản ánh sự kiện hoặc cột mốc nổi bật nhất trong ngày.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: prompt,
+    config: {
+      systemInstruction:
+        'Bạn viết nhật ký cá nhân cho cư dân Thung Lũng Nắng Xanh. Trả về JSON đúng schema. Trường sentence PHẢI là đúng 1 câu tiếng Việt ngắn gọn, tự nhiên, sâu lắng (15-35 từ), không ngoặc kép thừa, không markdown.',
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: {
+            type: Type.STRING,
+            description: 'Tiêu đề ngắn 4-8 từ cho dòng nhật ký hôm nay.',
+          },
+          sentence: {
+            type: Type.STRING,
+            description: 'Đúng 1 câu tiếng Việt ngắn gọn ghi lại cảm xúc hoặc sự kiện nổi bật nhất trong ngày.',
+          },
+          category: {
+            type: Type.STRING,
+            description: 'Một trong: daily, love, achievement, setback, pet, culture, milestone.',
+          },
+        },
+        required: ['title', 'sentence', 'category'],
+      },
+    },
+  });
+
+  const raw = (response.text ?? '').trim();
+  const parsed = JSON.parse(raw) as {
+    title?: string;
+    sentence?: string;
+    category?: string;
+  };
+
+  const allowedCats = new Set([
+    'daily',
+    'love',
+    'achievement',
+    'setback',
+    'pet',
+    'culture',
+    'milestone',
+  ]);
+  const category = allowedCats.has(parsed.category || '')
+    ? (parsed.category as 'daily' | 'love' | 'achievement' | 'setback' | 'pet' | 'culture' | 'milestone')
+    : 'daily';
+
+  return {
+    title: String(parsed.title || `Ghi chép Ngày ${params.day}`).trim().slice(0, 90),
+    sentence: String(parsed.sentence || '').trim().slice(0, 260),
+    category,
   };
 }

@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as d3 from 'd3';
-import { Heart, TrendingUp, Users } from 'lucide-react';
-import { getAverageHappiness } from '../sim/engine';
-import { StatsSample, WorldState } from '../sim/types';
+import { Coins, Eye, Flame, Heart, ShieldAlert, TrendingUp, Users } from 'lucide-react';
+import { computeHumanNatureMetrics, getAverageHappiness } from '../sim/engine';
+import { HumanNatureIncidentCategory, StatsSample, WorldState } from '../sim/types';
 
 interface StatsTabProps {
   world: WorldState;
@@ -369,12 +369,28 @@ export const StatsTab: React.FC<StatsTabProps> = ({ world, darkMode }) => {
   const popDelta = currentPop - firstPop;
   const currentHappiness = getAverageHappiness(world);
 
+  const [showAllIncidents, setShowAllIncidents] = useState(false);
+
   const stageCounts = {
     children: world.citizens.filter((c) => c.stage === 'Trẻ em').length,
     youth: world.citizens.filter((c) => c.stage === 'Thanh niên').length,
     adult: world.citizens.filter((c) => c.stage === 'Trưởng thành').length,
     elder: world.citizens.filter((c) => c.stage === 'Cao tuổi').length,
   };
+
+  const humanNature = computeHumanNatureMetrics(world);
+  const INCIDENT_LABEL: Record<HumanNatureIncidentCategory, string> = {
+    violence: 'Bạo lực',
+    infidelity: 'Ngoại tình',
+    greed: 'Lòng tham',
+    envy: 'Đố kỵ',
+    gluttony: 'Tham ăn',
+    pride: 'Tự cao',
+    sloth: 'Lười biếng',
+  };
+  const visibleIncidents = showAllIncidents
+    ? humanNature.recentIncidents.slice(0, 10)
+    : humanNature.recentIncidents.slice(0, 4);
 
   return (
     <div className="space-y-4">
@@ -455,6 +471,176 @@ export const StatsTab: React.FC<StatsTabProps> = ({ world, darkMode }) => {
         valueKey="happiness"
         secondaryKey="lawOrder"
       />
+
+      {/* Detailed Human Nature & Social Flaws Statistics Panel */}
+      <section className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-4 dark:border-[#2c4338] dark:bg-[#16241f]">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h4 className="flex items-center gap-1.5 font-display text-sm font-semibold text-[#17231d] dark:text-[#f0f7f3]">
+              <ShieldAlert className="h-3.5 w-3.5 text-[#c23b2b] dark:text-[#f47c6d]" />
+              <span>Bản chất Con người & Mặt tối Xã hội</span>
+            </h4>
+            <p className="mt-0.5 text-[11px] text-[#52665b] dark:text-[#aec5b8]">
+              Phản ánh tự do ý chí thực tế từ tính cách & sự kiện xã hội
+            </p>
+          </div>
+          <div className="text-right">
+            <div className="font-mono-tabular text-xs font-bold text-[#17231d] dark:text-[#f0f7f3]">
+              TB {humanNature.avgFlawIntensity}%
+            </div>
+            <div className="text-[10px] text-[#5a6f63] dark:text-[#9cb5a7]">
+              Cường độ bản năng
+            </div>
+          </div>
+        </div>
+
+        {/* 4 Core Requested Rates: Violence, Infidelity, Greed, Envy */}
+        <div className="mt-3.5 divide-y divide-[#e7ede6] border-t border-b border-[#e7ede6] dark:divide-[#263b31] dark:border-[#263b31]">
+          {[
+            {
+              key: 'violence',
+              label: 'Tỷ lệ Bạo lực',
+              rate: humanNature.violenceRate,
+              meta: `${humanNature.violenceCount} vụ xô xát · ${humanNature.angryNowCount} đang giận dữ`,
+              barColor: 'bg-[#c9342b] dark:bg-[#f06b60]',
+              textColor: 'text-[#b52a22] dark:text-[#ff8f85]',
+            },
+            {
+              key: 'infidelity',
+              label: 'Tỷ lệ Ngoại tình',
+              rate: humanNature.infidelityRate,
+              meta: `${humanNature.infidelityCount} vụ ghi nhận · ${humanNature.activeAffairsCount} quan hệ bí mật`,
+              barColor: 'bg-[#b8285a] dark:bg-[#f26b96]',
+              textColor: 'text-[#a61e4d] dark:text-[#ff8fb3]',
+            },
+            {
+              key: 'greed',
+              label: 'Lòng tham Tiền bạc',
+              rate: humanNature.greedRate,
+              meta: `${humanNature.greedCount} vụ trục lợi · ${humanNature.greedyNowCount} đang tham lam`,
+              barColor: 'bg-[#c77d14] dark:bg-[#f2be4b]',
+              textColor: 'text-[#a8660a] dark:text-[#ffd269]',
+            },
+            {
+              key: 'envy',
+              label: 'Thói Đố kỵ',
+              rate: humanNature.envyRate,
+              meta: `${humanNature.envyCount} lần so bì · ${humanNature.enviousNowCount} đang đố kỵ`,
+              barColor: 'bg-[#1e8546] dark:bg-[#5ce08b]',
+              textColor: 'text-[#19703b] dark:text-[#7ef0a6]',
+            },
+          ].map((row) => (
+            <div key={row.key} className="py-2.5 first:pt-2.5 last:pb-2.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-xs font-semibold text-[#17231d] dark:text-[#eef6f1]">
+                  {row.label}
+                </span>
+                <span className={`font-mono-tabular text-sm font-bold ${row.textColor}`}>
+                  {row.rate.toFixed(1)}%
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#e8efe7] dark:bg-[#22352c]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${row.barColor}`}
+                  style={{ width: `${Math.max(2, Math.min(100, row.rate))}%` }}
+                />
+              </div>
+              <div className="mt-1 text-[10.5px] text-[#566b60] dark:text-[#9fb8aa]">
+                {row.meta}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Live 3D Overhead Emotion Readout */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#4c6156] dark:text-[#acc4b7]">
+          <span className="font-medium text-[#17231d] dark:text-[#edf5f0]">
+            Biểu cảm 3D trên đầu lúc này:
+          </span>
+          <div className="flex items-center gap-3 font-mono-tabular">
+            <span className="inline-flex items-center gap-1 text-[#b52a22] dark:text-[#ff8f85]">
+              <Flame className="h-3 w-3" />
+              {humanNature.angryNowCount} Giận
+            </span>
+            <span className="inline-flex items-center gap-1 text-[#19703b] dark:text-[#7ef0a6]">
+              <Eye className="h-3 w-3" />
+              {humanNature.enviousNowCount} Đố kỵ
+            </span>
+            <span className="inline-flex items-center gap-1 text-[#a8660a] dark:text-[#ffd269]">
+              <Coins className="h-3 w-3" />
+              {humanNature.greedyNowCount} Tham
+            </span>
+          </div>
+        </div>
+
+        {/* Secondary 3 Human Flaws: Gluttony, Pride, Sloth */}
+        <div className="mt-3 border-t border-[#e7ede6] pt-3 dark:border-[#263b31]">
+          <div className="mb-1.5 text-[11px] font-semibold text-[#3f5348] dark:text-[#b4cabe]">
+            Các tật xấu đời thường khác
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            {[
+              { label: 'Tham ăn', rate: humanNature.gluttonyRate, count: humanNature.gluttonyCount },
+              { label: 'Tự cao', rate: humanNature.prideRate, count: humanNature.prideCount },
+              { label: 'Lười biếng', rate: humanNature.slothRate, count: humanNature.slothCount },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="rounded-lg border border-[#e5ebe4] bg-[#f6f8f5] px-2 py-2 dark:border-[#263b31] dark:bg-[#101c17]"
+              >
+                <div className="font-mono-tabular text-xs font-bold text-[#17231d] dark:text-[#f0f7f3]">
+                  {item.rate.toFixed(0)}%
+                </div>
+                <div className="mt-0.5 text-[10.5px] font-medium text-[#475c51] dark:text-[#b4cabe]">
+                  {item.label}
+                </div>
+                <div className="font-mono-tabular text-[9.5px] text-[#607569] dark:text-[#8ea99b]">
+                  {item.count} lần
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Recent Human-Nature Incidents Feed */}
+        <div className="mt-3 border-t border-[#e7ede6] pt-3 dark:border-[#263b31]">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-[#3f5348] dark:text-[#b4cabe]">
+              Diễn biến mặt tối gần đây
+            </span>
+            {humanNature.recentIncidents.length > 4 && (
+              <button
+                type="button"
+                onClick={() => setShowAllIncidents((prev) => !prev)}
+                className="text-[10.5px] font-medium text-[#1f754a] hover:underline dark:text-[#74dfa6]"
+              >
+                {showAllIncidents ? 'Thu gọn' : `Xem thêm (${humanNature.recentIncidents.length})`}
+              </button>
+            )}
+          </div>
+          {visibleIncidents.length === 0 ? (
+            <p className="text-[11px] text-[#5e7367] dark:text-[#96b0a2]">
+              Chưa ghi nhận sự cố mặt tối nào trong ngày hôm nay.
+            </p>
+          ) : (
+            <ul className="divide-y divide-[#edf2ec] text-[11px] dark:divide-[#23362c]">
+              {visibleIncidents.map((inc) => (
+                <li key={inc.id} className="py-1.5 first:pt-0 last:pb-0">
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-[#5a6f63] dark:text-[#99b3a5]">
+                    <span className="font-semibold text-[#374a40] dark:text-[#cfe2d7]">
+                      {INCIDENT_LABEL[inc.category]} · {inc.citizenName}
+                    </span>
+                    <span className="font-mono-tabular shrink-0">{inc.time}</span>
+                  </div>
+                  <p className="mt-0.5 leading-snug text-[#2b3c33] dark:text-[#d9e8e0]">
+                    {inc.summary}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
 
       {/* Demographic Age Breakdown */}
       <section className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-4 dark:border-[#2c4338] dark:bg-[#16241f]">

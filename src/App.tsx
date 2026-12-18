@@ -43,6 +43,10 @@ import {
   subscribeAuthState,
 } from './lib/firebase';
 import {
+  requestCitizenAIDailyDiary,
+  requestCitizenAIThought,
+} from './lib/citizenAi';
+import {
   createInitialWorld,
   formatClock,
   getDayPeriod,
@@ -98,6 +102,9 @@ export default function App() {
   const darkModeRef = useRef<boolean>(false);
   const userRef = useRef<User | null>(null);
   const archivedElectionIdsRef = useRef<Set<string>>(new Set());
+  const aiCursorRef = useRef<number>(0);
+  const aiBusyRef = useRef<boolean>(false);
+  const lastAiDiaryDayRef = useRef<number>(worldRef.current.day);
 
   // Zero-React-state imperative pub-sub channel for 60 FPS selected-citizen tag
   const tagListenersRef = useRef<Set<(frame: SelectedCitizenOverlayFrame) => void>>(new Set());
@@ -201,6 +208,70 @@ export default function App() {
       saveNow();
     };
   }, []);
+
+  // Autonomous background Gemini AI mind & daily 1-sentence diary cycle (non-blocking)
+  useEffect(() => {
+    const controller = new AbortController();
+
+    const runAutonomousAiPulse = async () => {
+      const w = worldRef.current;
+      if (
+        w.speed <= 0 ||
+        aiBusyRef.current ||
+        w.citizens.length === 0 ||
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
+
+      aiBusyRef.current = true;
+      try {
+        // When a new day starts, automatically write a 1-sentence Gemini diary entry for the observed or next citizen
+        if (w.day > lastAiDiaryDayRef.current) {
+          lastAiDiaryDayRef.current = w.day;
+          const selected =
+            selectedCitizenIdRef.current !== null
+              ? w.citizens.find((c) => c.id === selectedCitizenIdRef.current) || null
+              : null;
+          const diaryTarget =
+            (selected && !(selected.aiDiaryDays || []).includes(w.day) ? selected : null) ||
+            w.citizens.find((c) => !(c.aiDiaryDays || []).includes(w.day)) ||
+            null;
+          if (diaryTarget) {
+            await requestCitizenAIDailyDiary(w, diaryTarget, controller.signal);
+            triggerUiRefresh();
+            return;
+          }
+        }
+
+        // Otherwise let one citizen reason independently about their current day, emotion & traits
+        const selected =
+          selectedCitizenIdRef.current !== null
+            ? w.citizens.find((c) => c.id === selectedCitizenIdRef.current) || null
+            : null;
+        const useSelected = Boolean(selected && aiCursorRef.current % 2 === 0);
+        const target = useSelected
+          ? selected!
+          : w.citizens[aiCursorRef.current % w.citizens.length];
+        aiCursorRef.current += 1;
+
+        if (target) {
+          await requestCitizenAIThought(w, target, controller.signal);
+          triggerUiRefresh();
+        }
+      } catch {
+        // Background pulse errors stay non-intrusive; explicit triggers in CitizenTab surface full error details
+      } finally {
+        aiBusyRef.current = false;
+      }
+    };
+
+    const interval = window.setInterval(runAutonomousAiPulse, 26000);
+    return () => {
+      window.clearInterval(interval);
+      controller.abort();
+    };
+  }, [triggerUiRefresh]);
 
   // Mount Three.js 3D world ONCE inside isolated container ref
   useEffect(() => {
@@ -641,6 +712,8 @@ export default function App() {
                 { id: 'overview', label: 'Toàn cảnh' },
                 { id: 'plaza', label: 'Quảng trường' },
                 { id: 'bay', label: 'Vịnh biển' },
+                { id: 'airport', label: 'Sân bay' },
+                { id: 'harbor', label: 'Bến tàu' },
               ] as const
             ).map((cam) => (
               <button
@@ -748,6 +821,7 @@ export default function App() {
               }}
               onFocusCitizen={(cid) => sceneRef.current?.focusCitizen(cid)}
               onStopFollow={() => sceneRef.current?.stopFollowing()}
+              onWorldMutated={triggerUiRefresh}
             />
           )}
 

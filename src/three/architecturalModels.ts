@@ -1655,6 +1655,21 @@ export interface CitizenAnimState {
   singWeight: number;
   workWeight: number;
   sleepWeight: number;
+  codeWeight: number;
+  phoneWeight: number;
+  craftWeight: number;
+  artWeight: number;
+  fishWeight: number;
+  gardenWeight: number;
+  eatWeight: number;
+  angryWeight: number;
+  squash: number;
+  squashVel: number;
+  turnBank: number;
+  idleActKind: number;
+  idleActTimer: number;
+  fxCooldown: number;
+  lastStepSign: number;
 }
 
 export interface CitizenRig {
@@ -1678,13 +1693,48 @@ export interface CitizenRig {
   rightArm: THREE.Object3D;
   scarf: THREE.Mesh;
   umbrella: THREE.Group;
+  childCap: THREE.Group;
+  youthScarf: THREE.Group;
+  adultTrim: THREE.Group;
+  elderGlasses: THREE.Group;
+  elderCane: THREE.Group;
+  laptopProp: THREE.Group;
+  phoneProp: THREE.Group;
+  craftToolProp: THREE.Group;
+  artBrushProp: THREE.Group;
+  artPaletteProp: THREE.Group;
+  fishingRodProp: THREE.Group;
+  fishingSceneProp: THREE.Group;
+  fishingBobber: THREE.Group;
+  fishingRipple: THREE.Mesh;
+  fishingFish: THREE.Group;
+  wateringCanProp: THREE.Group;
+  guitarProp: THREE.Group;
+  foodBowlProp: THREE.Group;
+  spoonProp: THREE.Group;
+  lanternProp: THREE.Group;
+  sleepBedProp: THREE.Group;
+  sleepBlanket: THREE.Mesh;
+  workDeskProp: THREE.Group;
+  workbenchProp: THREE.Group;
+  gardenPlotProp: THREE.Group;
+  easelProp: THREE.Group;
+  workTableProp: THREE.Group;
+  shadow: THREE.Mesh;
   selectionRing: THREE.Mesh;
   ballotMarker: THREE.Mesh;
   officialBadge: THREE.Mesh;
+  emotionEffectGroup: THREE.Group;
+  emotionSprite: THREE.Sprite;
+  emotionHalo: THREE.Mesh;
+  emotionSparks: THREE.Mesh[];
+  activeOverheadEmotion: 'none' | 'angry' | 'envious' | 'greedy';
   hitProxy: THREE.Mesh;
   outfitMat: THREE.MeshStandardMaterial;
   hairMat: THREE.MeshStandardMaterial;
   baseHairHex: number;
+  lastHairGrayFactor: number;
+  currentScale: number;
   isElderHair: boolean;
   anim: CitizenAnimState;
 }
@@ -1728,6 +1778,78 @@ const SHARED_CITIZEN_GEO = {
   ballot: new THREE.OctahedronGeometry(0.115, 0),
   officialCrown: new THREE.TorusGeometry(0.16, 0.032, 6, 14),
   hitProxy: new THREE.CylinderGeometry(0.58, 0.58, 1.95, 6),
+  // Age-group 3D visual props
+  childCapDome: new THREE.SphereGeometry(0.245, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52),
+  childCapVisor: new THREE.CylinderGeometry(0.23, 0.24, 0.028, 14, 1, false, -Math.PI * 0.35, Math.PI * 0.7),
+  youthBandanaRing: new THREE.TorusGeometry(0.185, 0.036, 8, 16),
+  youthBandanaKnot: new THREE.ConeGeometry(0.068, 0.13, 6),
+  adultSash: new THREE.BoxGeometry(0.065, 0.44, 0.36),
+  adultBuckle: new THREE.BoxGeometry(0.08, 0.06, 0.04),
+  glassesRim: new THREE.TorusGeometry(0.048, 0.009, 6, 16),
+  glassesBridge: new THREE.CylinderGeometry(0.007, 0.007, 0.042, 6),
+  caneShaft: new THREE.CylinderGeometry(0.017, 0.014, 0.76, 8),
+  caneCrook: new THREE.TorusGeometry(0.048, 0.016, 6, 12, Math.PI),
+  caneTip: new THREE.CylinderGeometry(0.016, 0.015, 0.055, 8),
+  // Modern & Craft 3D activity props (Laptop, Smartphone, Hammer/Wrench, Artist Brush & Palette)
+  laptopBase: new THREE.BoxGeometry(0.29, 0.018, 0.21),
+  laptopKeyboard: new THREE.BoxGeometry(0.24, 0.008, 0.14),
+  laptopLid: new THREE.BoxGeometry(0.29, 0.19, 0.014),
+  laptopScreen: new THREE.PlaneGeometry(0.25, 0.155),
+  phoneBody: new THREE.BoxGeometry(0.064, 0.125, 0.014),
+  phoneScreen: new THREE.PlaneGeometry(0.054, 0.105),
+  toolHandle: new THREE.CylinderGeometry(0.015, 0.018, 0.26, 7),
+  toolHead: new THREE.BoxGeometry(0.11, 0.048, 0.045),
+  toolCollar: new THREE.CylinderGeometry(0.022, 0.022, 0.03, 7),
+  brushStick: new THREE.CylinderGeometry(0.008, 0.01, 0.22, 6),
+  brushTip: new THREE.ConeGeometry(0.014, 0.042, 6),
+  paletteBoard: new THREE.CylinderGeometry(0.11, 0.11, 0.014, 12),
+  paletteDab: new THREE.SphereGeometry(0.018, 6, 6),
+  // Floating overhead emotion aura halo & accent sparks
+  emotionHalo: new THREE.RingGeometry(0.19, 0.235, 18),
+  emotionSpark: new THREE.OctahedronGeometry(0.036, 0),
+  // Living miniature activity props (Fishing rod/bobber/fish, Watering can, Acoustic Guitar, Food bowl/spoon, Glowing Lantern)
+  fishRodShaft: new THREE.CylinderGeometry(0.007, 0.015, 0.92, 6),
+  fishRodReel: new THREE.CylinderGeometry(0.028, 0.028, 0.024, 8),
+  fishLine: new THREE.CylinderGeometry(0.003, 0.003, 0.62, 4),
+  fishBobberTop: new THREE.SphereGeometry(0.038, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55),
+  fishBobberBot: new THREE.SphereGeometry(0.036, 8, 6, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.55),
+  fishRipple: new THREE.RingGeometry(0.12, 0.22, 18),
+  fishBody: new THREE.SphereGeometry(0.068, 8, 6),
+  fishTail: new THREE.ConeGeometry(0.048, 0.09, 4),
+  canBody: new THREE.CylinderGeometry(0.075, 0.088, 0.145, 10),
+  canSpout: new THREE.CylinderGeometry(0.014, 0.022, 0.15, 6),
+  canRose: new THREE.CylinderGeometry(0.032, 0.018, 0.024, 8),
+  canHandle: new THREE.TorusGeometry(0.056, 0.012, 6, 12, Math.PI * 1.2),
+  guitarBodyLow: new THREE.CylinderGeometry(0.115, 0.115, 0.056, 12),
+  guitarBodyHigh: new THREE.CylinderGeometry(0.085, 0.085, 0.054, 12),
+  guitarHole: new THREE.CylinderGeometry(0.036, 0.036, 0.06, 10),
+  guitarNeck: new THREE.BoxGeometry(0.038, 0.27, 0.022),
+  bowlOuter: new THREE.SphereGeometry(0.082, 10, 8, 0, Math.PI * 2, Math.PI * 0.48, Math.PI * 0.52),
+  bowlFill: new THREE.CircleGeometry(0.074, 10),
+  spoonStem: new THREE.CylinderGeometry(0.006, 0.007, 0.16, 5),
+  lanternCap: new THREE.ConeGeometry(0.072, 0.045, 8),
+  lanternCore: new THREE.CylinderGeometry(0.052, 0.052, 0.11, 8),
+  lanternBase: new THREE.CylinderGeometry(0.058, 0.062, 0.02, 8),
+  // Grounded miniature furniture & workstations (Bed, Study Desk & Stool, Workbench, Garden Plot, Artist Easel, Work Table)
+  bedFrame: new THREE.BoxGeometry(0.76, 0.14, 1.48),
+  bedHeadboard: new THREE.BoxGeometry(0.8, 0.44, 0.08),
+  bedFootboard: new THREE.BoxGeometry(0.78, 0.24, 0.07),
+  bedMattress: new THREE.BoxGeometry(0.68, 0.14, 1.36),
+  bedPillow: new THREE.BoxGeometry(0.5, 0.12, 0.28),
+  bedBlanket: new THREE.BoxGeometry(0.72, 0.16, 0.88),
+  stoolTop: new THREE.CylinderGeometry(0.18, 0.18, 0.05, 10),
+  stoolLeg: new THREE.CylinderGeometry(0.022, 0.024, 0.26, 6),
+  deskTop: new THREE.BoxGeometry(0.72, 0.055, 0.42),
+  deskLeg: new THREE.BoxGeometry(0.05, 0.5, 0.05),
+  benchTop: new THREE.BoxGeometry(0.78, 0.075, 0.42),
+  benchTimber: new THREE.BoxGeometry(0.56, 0.08, 0.12),
+  gardenFrame: new THREE.BoxGeometry(0.84, 0.18, 0.56),
+  gardenSoil: new THREE.BoxGeometry(0.76, 0.14, 0.48),
+  gardenSprout: new THREE.DodecahedronGeometry(0.085, 0),
+  easelLeg: new THREE.BoxGeometry(0.035, 1.05, 0.035),
+  easelCanvas: new THREE.BoxGeometry(0.52, 0.44, 0.035),
+  crateBasket: new THREE.BoxGeometry(0.24, 0.16, 0.2),
+  ledgerBook: new THREE.BoxGeometry(0.22, 0.03, 0.16),
 };
 
 const SHARED_CITIZEN_MAT = {
@@ -1740,6 +1862,32 @@ const SHARED_CITIZEN_MAT = {
   scarf: new THREE.MeshStandardMaterial({ color: 0xe6554d, roughness: 0.86 }),
   strawHat: new THREE.MeshStandardMaterial({ color: 0xf0cf7b, roughness: 0.88 }),
   hatBand: new THREE.MeshStandardMaterial({ color: 0x3b8a6b, roughness: 0.78 }),
+  childCap: new THREE.MeshStandardMaterial({ color: 0xf2a93b, roughness: 0.78, metalness: 0.02 }),
+  childCapVisor: new THREE.MeshStandardMaterial({ color: 0x2e8b57, roughness: 0.82, metalness: 0.02 }),
+  youthBandana: new THREE.MeshStandardMaterial({ color: 0x2f9c95, roughness: 0.74, metalness: 0.04 }),
+  adultLeather: new THREE.MeshStandardMaterial({ color: 0x6b4528, roughness: 0.76, metalness: 0.06 }),
+  brassMetal: new THREE.MeshStandardMaterial({ color: 0xd9b15f, roughness: 0.24, metalness: 0.78 }),
+  caneWood: new THREE.MeshStandardMaterial({ color: 0x6e472b, roughness: 0.82, metalness: 0.04 }),
+  laptopChassis: new THREE.MeshStandardMaterial({ color: 0xd2dce2, roughness: 0.28, metalness: 0.72 }),
+  laptopKeyMat: new THREE.MeshStandardMaterial({ color: 0x222c34, roughness: 0.72, metalness: 0.15 }),
+  laptopScreenGlow: new THREE.MeshStandardMaterial({
+    color: 0x163844,
+    emissive: new THREE.Color(0x38d9a9),
+    emissiveIntensity: 0.85,
+    roughness: 0.18,
+    metalness: 0.12,
+  }),
+  phoneChassis: new THREE.MeshStandardMaterial({ color: 0x1e2932, roughness: 0.26, metalness: 0.68 }),
+  phoneScreenGlow: new THREE.MeshStandardMaterial({
+    color: 0xd8f3ff,
+    emissive: new THREE.Color(0x66c2ff),
+    emissiveIntensity: 0.82,
+    roughness: 0.16,
+  }),
+  steelMetal: new THREE.MeshStandardMaterial({ color: 0x9aa6b2, roughness: 0.3, metalness: 0.82 }),
+  paintRed: new THREE.MeshStandardMaterial({ color: 0xe65a62, roughness: 0.55 }),
+  paintGold: new THREE.MeshStandardMaterial({ color: 0xf5c044, roughness: 0.55 }),
+  paintTeal: new THREE.MeshStandardMaterial({ color: 0x2f9e84, roughness: 0.55 }),
   umbrellaHandle: new THREE.MeshStandardMaterial({ color: 0x6e4f34, roughness: 0.82 }),
   umbrellaCanopy: new THREE.MeshStandardMaterial({ color: 0x2f9e66, roughness: 0.68 }),
   ballot: new THREE.MeshStandardMaterial({
@@ -1761,8 +1909,247 @@ const SHARED_CITIZEN_MAT = {
     transparent: true,
     opacity: 0.96,
   }),
+  emotionHaloAngry: new THREE.MeshBasicMaterial({
+    color: 0xff4d42,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  }),
+  emotionHaloEnvious: new THREE.MeshBasicMaterial({
+    color: 0x4ade80,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.68,
+    depthWrite: false,
+  }),
+  emotionHaloGreedy: new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.74,
+    depthWrite: false,
+  }),
+  emotionSparkAngry: new THREE.MeshBasicMaterial({ color: 0xff6b3d }),
+  emotionSparkEnvious: new THREE.MeshBasicMaterial({ color: 0x86efac }),
+  emotionSparkGreedy: new THREE.MeshBasicMaterial({ color: 0xfde047 }),
+  bambooRod: new THREE.MeshStandardMaterial({ color: 0xc99c52, roughness: 0.72 }),
+  fishLineMat: new THREE.MeshBasicMaterial({ color: 0xe6f6ff, transparent: true, opacity: 0.8 }),
+  bobberRed: new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 }),
+  bobberWhite: new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 }),
+  fishSilver: new THREE.MeshStandardMaterial({ color: 0x7dd3fc, metalness: 0.65, roughness: 0.22 }),
+  waterRippleMat: new THREE.MeshBasicMaterial({
+    color: 0xbae6fd,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  }),
+  copperCan: new THREE.MeshStandardMaterial({ color: 0x2f9e7e, metalness: 0.35, roughness: 0.42 }),
+  guitarWood: new THREE.MeshStandardMaterial({ color: 0xc67c3b, roughness: 0.56 }),
+  guitarDark: new THREE.MeshStandardMaterial({ color: 0x3b2314, roughness: 0.8 }),
+  ceramicBowl: new THREE.MeshStandardMaterial({ color: 0xf4ece1, roughness: 0.38 }),
+  soupGold: new THREE.MeshStandardMaterial({ color: 0xf2a738, roughness: 0.32 }),
+  lanternGlow: new THREE.MeshStandardMaterial({
+    color: 0xfff0b3,
+    emissive: new THREE.Color(0xffaa2b),
+    emissiveIntensity: 1.55,
+    roughness: 0.3,
+  }),
+  bedWood: new THREE.MeshStandardMaterial({ color: 0x8b5a34, roughness: 0.82 }),
+  bedMattress: new THREE.MeshStandardMaterial({ color: 0xf7f3ea, roughness: 0.9 }),
+  bedBlanket: new THREE.MeshStandardMaterial({ color: 0x4b8e78, roughness: 0.88 }),
+  gardenSoilMat: new THREE.MeshStandardMaterial({ color: 0x4f3825, roughness: 0.96 }),
+  gardenLeafMat: new THREE.MeshStandardMaterial({ color: 0x49a853, roughness: 0.82 }),
+  canvasMat: new THREE.MeshStandardMaterial({ color: 0xfaf6ec, roughness: 0.84 }),
+  timberPlankMat: new THREE.MeshStandardMaterial({ color: 0xc9965c, roughness: 0.82 }),
   hitProxy: new THREE.MeshBasicMaterial({ visible: false }),
 };
+
+type OverheadEmotionKind = 'angry' | 'envious' | 'greedy';
+
+let cachedOverheadSpriteMats: Record<OverheadEmotionKind, THREE.SpriteMaterial> | null = null;
+
+function createEmotionIconCanvasTexture(kind: OverheadEmotionKind): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, size, size);
+  const cx = size / 2;
+  const cy = size / 2;
+
+  // Soft outer glow halo
+  const glow = ctx.createRadialGradient(cx, cy, 24, cx, cy, 60);
+  if (kind === 'angry') {
+    glow.addColorStop(0, 'rgba(239, 68, 68, 0.62)');
+    glow.addColorStop(1, 'rgba(239, 68, 68, 0)');
+  } else if (kind === 'envious') {
+    glow.addColorStop(0, 'rgba(34, 197, 94, 0.56)');
+    glow.addColorStop(1, 'rgba(34, 197, 94, 0)');
+  } else {
+    glow.addColorStop(0, 'rgba(245, 158, 11, 0.6)');
+    glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+  }
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 60, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp medallion backing
+  const bg = ctx.createRadialGradient(cx - 10, cy - 12, 8, cx, cy, 44);
+  if (kind === 'angry') {
+    bg.addColorStop(0, '#ef4444');
+    bg.addColorStop(1, '#991b1b');
+  } else if (kind === 'envious') {
+    bg.addColorStop(0, '#16a34a');
+    bg.addColorStop(1, '#064e3b');
+  } else {
+    bg.addColorStop(0, '#f59e0b');
+    bg.addColorStop(1, '#92400e');
+  }
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle =
+    kind === 'angry' ? '#fee2e2' : kind === 'envious' ? '#bbf7d0' : '#fef08a';
+  ctx.stroke();
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (kind === 'angry') {
+    // Expressive iconic anger cross-vein + furrowed brow lightning
+    ctx.strokeStyle = '#fff7ed';
+    ctx.lineWidth = 6.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let q = 0; q < 4; q++) {
+      ctx.save();
+      ctx.rotate((q * Math.PI) / 2 + Math.PI / 4);
+      ctx.beginPath();
+      ctx.moveTo(8, -22);
+      ctx.quadraticCurveTo(6, -6, 22, -8);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Fiery inner core dot
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(0, 0, 5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === 'envious') {
+    // Sharp squinting jealous eye emblem
+    ctx.fillStyle = '#ecfdf5';
+    ctx.beginPath();
+    ctx.moveTo(-27, 2);
+    ctx.quadraticCurveTo(0, -21, 27, 2);
+    ctx.quadraticCurveTo(0, 21, -27, 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // Vivid emerald iris + narrow pupil
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.arc(4, 1, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#052e16';
+    ctx.beginPath();
+    ctx.ellipse(5, 1, 4.2, 8.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Specular glint
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(1, -3, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    // Slanted suspicious brow line
+    ctx.strokeStyle = '#fef9c3';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-24, -14);
+    ctx.lineTo(24, -7);
+    ctx.stroke();
+  } else {
+    // Gleaming golden Đồng Nắng coin emblem with $ / solar rays
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(0, 0, 25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = '#b45309';
+    ctx.stroke();
+
+    ctx.fillStyle = '#78350f';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('$', 0, 2);
+
+    // Subtle 4-point coin sparkle at top-right
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(20, -28);
+    ctx.lineTo(22.5, -21.5);
+    ctx.lineTo(29, -19);
+    ctx.lineTo(22.5, -16.5);
+    ctx.lineTo(20, -10);
+    ctx.lineTo(17.5, -16.5);
+    ctx.lineTo(11, -19);
+    ctx.lineTo(17.5, -21.5);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function getSharedOverheadEmotionMaterials(): {
+  sprite: Record<OverheadEmotionKind, THREE.SpriteMaterial>;
+  halo: Record<OverheadEmotionKind, THREE.MeshBasicMaterial>;
+  spark: Record<OverheadEmotionKind, THREE.MeshBasicMaterial>;
+} {
+  if (!cachedOverheadSpriteMats) {
+    const makeMat = (kind: OverheadEmotionKind) => {
+      const tex = createEmotionIconCanvasTexture(kind);
+      return new THREE.SpriteMaterial({
+        map: tex || undefined,
+        color: tex ? 0xffffff : kind === 'angry' ? 0xef4444 : kind === 'envious' ? 0x22c55e : 0xf59e0b,
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+      });
+    };
+    cachedOverheadSpriteMats = {
+      angry: makeMat('angry'),
+      envious: makeMat('envious'),
+      greedy: makeMat('greedy'),
+    };
+  }
+  return {
+    sprite: cachedOverheadSpriteMats,
+    halo: {
+      angry: SHARED_CITIZEN_MAT.emotionHaloAngry,
+      envious: SHARED_CITIZEN_MAT.emotionHaloEnvious,
+      greedy: SHARED_CITIZEN_MAT.emotionHaloGreedy,
+    },
+    spark: {
+      angry: SHARED_CITIZEN_MAT.emotionSparkAngry,
+      envious: SHARED_CITIZEN_MAT.emotionSparkEnvious,
+      greedy: SHARED_CITIZEN_MAT.emotionSparkGreedy,
+    },
+  };
+}
 
 export function buildCitizenRig(
   citizenId: number,
@@ -2000,6 +2387,375 @@ export function buildCitizenRig(
   officialBadge.visible = false;
   headGroup.add(officialBadge);
 
+  // --- Age-Group 3D Appearance Props (dynamically toggled as citizens genuinely grow older!) ---
+  // 1. Childhood playful sun cap (Trẻ em, age 4–14)
+  const childCap = new THREE.Group();
+  const capDome = new THREE.Mesh(SHARED_CITIZEN_GEO.childCapDome, SHARED_CITIZEN_MAT.childCap);
+  capDome.position.set(0, 0.085, 0.0);
+  const capVisor = new THREE.Mesh(SHARED_CITIZEN_GEO.childCapVisor, SHARED_CITIZEN_MAT.childCapVisor);
+  capVisor.position.set(0, 0.12, 0.08);
+  capVisor.rotation.x = 0.14;
+  childCap.add(capDome, capVisor);
+  childCap.visible = false;
+  headGroup.add(childCap);
+
+  // 2. Youth explorer neckerchief (Thanh niên, age 15–25)
+  const youthScarf = new THREE.Group();
+  const yRing = new THREE.Mesh(SHARED_CITIZEN_GEO.youthBandanaRing, SHARED_CITIZEN_MAT.youthBandana);
+  yRing.rotation.x = Math.PI / 2;
+  yRing.position.set(0, 0.51, 0);
+  const yKnot = new THREE.Mesh(SHARED_CITIZEN_GEO.youthBandanaKnot, SHARED_CITIZEN_MAT.youthBandana);
+  yKnot.position.set(0, 0.43, 0.19);
+  yKnot.rotation.x = Math.PI * 0.9;
+  youthScarf.add(yRing, yKnot);
+  youthScarf.visible = false;
+  upperBodyGroup.add(youthScarf);
+
+  // 3. Mature Adult craft shoulder-sash & brass belt buckle (Trưởng thành, age 26–59)
+  const adultTrim = new THREE.Group();
+  const sash = new THREE.Mesh(SHARED_CITIZEN_GEO.adultSash, SHARED_CITIZEN_MAT.adultLeather);
+  sash.position.set(0.01, 0.28, 0.0);
+  sash.rotation.z = 0.52;
+  const buckle = new THREE.Mesh(SHARED_CITIZEN_GEO.adultBuckle, SHARED_CITIZEN_MAT.brassMetal);
+  buckle.position.set(0, 0.12, 0.205);
+  adultTrim.add(sash, buckle);
+  adultTrim.visible = false;
+  upperBodyGroup.add(adultTrim);
+
+  // 4. Elder round brass reading spectacles (Cao tuổi, age 60+)
+  const elderGlasses = new THREE.Group();
+  const lensL = new THREE.Mesh(SHARED_CITIZEN_GEO.glassesRim, SHARED_CITIZEN_MAT.brassMetal);
+  lensL.position.set(-0.072, 0.022, 0.215);
+  const lensR = new THREE.Mesh(SHARED_CITIZEN_GEO.glassesRim, SHARED_CITIZEN_MAT.brassMetal);
+  lensR.position.set(0.072, 0.022, 0.215);
+  const bridge = new THREE.Mesh(SHARED_CITIZEN_GEO.glassesBridge, SHARED_CITIZEN_MAT.brassMetal);
+  bridge.rotation.z = Math.PI / 2;
+  bridge.position.set(0, 0.026, 0.218);
+  elderGlasses.add(lensL, lensR, bridge);
+  elderGlasses.visible = isElder;
+  headGroup.add(elderGlasses);
+
+  // 5. Elder carved wooden walking cane with brass ferrule (Cao tuổi, mounted in right hand)
+  const elderCane = new THREE.Group();
+  elderCane.position.set(0.02, -0.2, 0.06);
+  const shaft = new THREE.Mesh(SHARED_CITIZEN_GEO.caneShaft, SHARED_CITIZEN_MAT.caneWood);
+  shaft.position.set(0, -0.35, 0.02);
+  const crook = new THREE.Mesh(SHARED_CITIZEN_GEO.caneCrook, SHARED_CITIZEN_MAT.caneWood);
+  crook.position.set(0, 0.03, -0.025);
+  crook.rotation.y = Math.PI / 2;
+  const tip = new THREE.Mesh(SHARED_CITIZEN_GEO.caneTip, SHARED_CITIZEN_MAT.brassMetal);
+  tip.position.set(0, -0.73, 0.02);
+  elderCane.add(shaft, crook, tip);
+  elderCane.visible = isElder;
+  rightElbow.add(elderCane);
+
+  // --- Modern & Craft Activity 3D Props (Laptop, Smartphone, Crafting Hammer, Artist Brush & Palette) ---
+  // 1. Solarpunk Eco-Laptop held in front of torso when writing code / using computer
+  const laptopProp = new THREE.Group();
+  laptopProp.position.set(0, 0.25, 0.34);
+  const lpBase = new THREE.Mesh(SHARED_CITIZEN_GEO.laptopBase, SHARED_CITIZEN_MAT.laptopChassis);
+  const lpKeys = new THREE.Mesh(SHARED_CITIZEN_GEO.laptopKeyboard, SHARED_CITIZEN_MAT.laptopKeyMat);
+  lpKeys.position.set(0, 0.012, 0.01);
+  const lpLidPivot = new THREE.Group();
+  lpLidPivot.position.set(0, 0.008, 0.1);
+  lpLidPivot.rotation.x = 0.26; // Open toward citizen's eyes
+  const lpLid = new THREE.Mesh(SHARED_CITIZEN_GEO.laptopLid, SHARED_CITIZEN_MAT.laptopChassis);
+  lpLid.position.set(0, 0.095, 0);
+  const lpScreen = new THREE.Mesh(SHARED_CITIZEN_GEO.laptopScreen, SHARED_CITIZEN_MAT.laptopScreenGlow);
+  lpScreen.position.set(0, 0.095, -0.009);
+  lpScreen.rotation.y = Math.PI;
+  lpLidPivot.add(lpLid, lpScreen);
+  laptopProp.add(lpBase, lpKeys, lpLidPivot);
+  laptopProp.visible = false;
+  upperBodyGroup.add(laptopProp);
+
+  // 2. Handheld Smartphone in right hand (glowing OLED screen facing user!)
+  const phoneProp = new THREE.Group();
+  phoneProp.position.set(-0.02, -0.22, 0.05);
+  phoneProp.rotation.set(-0.35, -0.18, 0.08);
+  const phBody = new THREE.Mesh(SHARED_CITIZEN_GEO.phoneBody, SHARED_CITIZEN_MAT.phoneChassis);
+  const phScreen = new THREE.Mesh(SHARED_CITIZEN_GEO.phoneScreen, SHARED_CITIZEN_MAT.phoneScreenGlow);
+  phScreen.position.set(0, 0, -0.008);
+  phScreen.rotation.y = Math.PI;
+  phoneProp.add(phBody, phScreen);
+  phoneProp.visible = false;
+  rightElbow.add(phoneProp);
+
+  // 3. Forged Crafting Hammer / Wrench in right hand
+  const craftToolProp = new THREE.Group();
+  craftToolProp.position.set(0, -0.2, 0.05);
+  craftToolProp.rotation.x = Math.PI * 0.48;
+  const tHandle = new THREE.Mesh(SHARED_CITIZEN_GEO.toolHandle, SHARED_CITIZEN_MAT.caneWood);
+  tHandle.position.y = 0.11;
+  const tCollar = new THREE.Mesh(SHARED_CITIZEN_GEO.toolCollar, SHARED_CITIZEN_MAT.brassMetal);
+  tCollar.position.y = 0.22;
+  const tHead = new THREE.Mesh(SHARED_CITIZEN_GEO.toolHead, SHARED_CITIZEN_MAT.steelMetal);
+  tHead.position.y = 0.245;
+  craftToolProp.add(tHandle, tCollar, tHead);
+  craftToolProp.visible = false;
+  rightElbow.add(craftToolProp);
+
+  // 4. Artist Paintbrush (right hand) & Wooden Paint Palette (left hand)
+  const artBrushProp = new THREE.Group();
+  artBrushProp.position.set(0, -0.2, 0.05);
+  artBrushProp.rotation.x = Math.PI * 0.45;
+  const bStick = new THREE.Mesh(SHARED_CITIZEN_GEO.brushStick, SHARED_CITIZEN_MAT.caneWood);
+  bStick.position.y = 0.09;
+  const bTip = new THREE.Mesh(SHARED_CITIZEN_GEO.brushTip, SHARED_CITIZEN_MAT.paintTeal);
+  bTip.position.y = 0.21;
+  artBrushProp.add(bStick, bTip);
+  artBrushProp.visible = false;
+  rightElbow.add(artBrushProp);
+
+  const artPaletteProp = new THREE.Group();
+  artPaletteProp.position.set(0.02, -0.21, 0.06);
+  artPaletteProp.rotation.x = 0.25;
+  const pBoard = new THREE.Mesh(SHARED_CITIZEN_GEO.paletteBoard, SHARED_CITIZEN_MAT.strawHat);
+  const dab1 = new THREE.Mesh(SHARED_CITIZEN_GEO.paletteDab, SHARED_CITIZEN_MAT.paintRed);
+  dab1.position.set(-0.045, 0.012, 0.035);
+  const dab2 = new THREE.Mesh(SHARED_CITIZEN_GEO.paletteDab, SHARED_CITIZEN_MAT.paintGold);
+  dab2.position.set(0.01, 0.012, 0.055);
+  const dab3 = new THREE.Mesh(SHARED_CITIZEN_GEO.paletteDab, SHARED_CITIZEN_MAT.paintTeal);
+  dab3.position.set(0.055, 0.012, 0.01);
+  artPaletteProp.add(pBoard, dab1, dab2, dab3);
+  artPaletteProp.visible = false;
+  leftElbow.add(artPaletteProp);
+
+  // 5. Living Miniature Fishing Prop: Bamboo Rod + Reel + Line (right hand) + Ripple, Bobber & Leaping Silver Fish (front!)
+  const fishingRodProp = new THREE.Group();
+  fishingRodProp.position.set(0.01, -0.2, 0.05);
+  fishingRodProp.rotation.x = Math.PI * 0.36;
+  const fShaft = new THREE.Mesh(SHARED_CITIZEN_GEO.fishRodShaft, SHARED_CITIZEN_MAT.bambooRod);
+  fShaft.position.y = 0.44;
+  const fReel = new THREE.Mesh(SHARED_CITIZEN_GEO.fishRodReel, SHARED_CITIZEN_MAT.brassMetal);
+  fReel.position.set(0.02, 0.14, 0.02);
+  fReel.rotation.z = Math.PI / 2;
+  const fLine = new THREE.Mesh(SHARED_CITIZEN_GEO.fishLine, SHARED_CITIZEN_MAT.fishLineMat);
+  fLine.position.set(0, 0.82, 0.22);
+  fLine.rotation.x = -Math.PI * 0.32;
+  fishingRodProp.add(fShaft, fReel, fLine);
+  fishingRodProp.visible = false;
+  rightElbow.add(fishingRodProp);
+
+  const fishingSceneProp = new THREE.Group();
+  fishingSceneProp.position.set(0, 0.04, 1.05);
+  const fishingRipple = new THREE.Mesh(SHARED_CITIZEN_GEO.fishRipple, SHARED_CITIZEN_MAT.waterRippleMat);
+  fishingRipple.rotation.x = -Math.PI / 2;
+  fishingSceneProp.add(fishingRipple);
+
+  const fishingBobber = new THREE.Group();
+  const bTop = new THREE.Mesh(SHARED_CITIZEN_GEO.fishBobberTop, SHARED_CITIZEN_MAT.bobberRed);
+  const bBot = new THREE.Mesh(SHARED_CITIZEN_GEO.fishBobberBot, SHARED_CITIZEN_MAT.bobberWhite);
+  fishingBobber.add(bTop, bBot);
+  fishingBobber.position.y = 0.03;
+  fishingSceneProp.add(fishingBobber);
+
+  const fishingFish = new THREE.Group();
+  const fBody = new THREE.Mesh(SHARED_CITIZEN_GEO.fishBody, SHARED_CITIZEN_MAT.fishSilver);
+  fBody.scale.set(0.55, 0.72, 1.55);
+  const fTail = new THREE.Mesh(SHARED_CITIZEN_GEO.fishTail, SHARED_CITIZEN_MAT.fishSilver);
+  fTail.position.set(0, 0, -0.11);
+  fTail.rotation.x = Math.PI / 2;
+  fishingFish.add(fBody, fTail);
+  fishingFish.visible = false;
+  fishingSceneProp.add(fishingFish);
+  fishingSceneProp.visible = false;
+  bodyGroup.add(fishingSceneProp);
+
+  // 6. Copper/Solarpunk Watering Can (right hand — tilts forward to pour sparkling droplets!)
+  const wateringCanProp = new THREE.Group();
+  wateringCanProp.position.set(0.02, -0.22, 0.07);
+  const wcBody = new THREE.Mesh(SHARED_CITIZEN_GEO.canBody, SHARED_CITIZEN_MAT.copperCan);
+  const wcSpout = new THREE.Mesh(SHARED_CITIZEN_GEO.canSpout, SHARED_CITIZEN_MAT.copperCan);
+  wcSpout.position.set(0, 0.01, 0.11);
+  wcSpout.rotation.x = Math.PI * 0.36;
+  const wcRose = new THREE.Mesh(SHARED_CITIZEN_GEO.canRose, SHARED_CITIZEN_MAT.brassMetal);
+  wcRose.position.set(0, 0.045, 0.185);
+  wcRose.rotation.x = Math.PI * 0.36;
+  const wcHandle = new THREE.Mesh(SHARED_CITIZEN_GEO.canHandle, SHARED_CITIZEN_MAT.brassMetal);
+  wcHandle.position.set(0, 0.05, -0.05);
+  wcHandle.rotation.y = Math.PI / 2;
+  wateringCanProp.add(wcBody, wcSpout, wcRose, wcHandle);
+  wateringCanProp.visible = false;
+  rightElbow.add(wateringCanProp);
+
+  // 7. Cozy Acoustic Wooden Guitar / Lute (mounted across chest during music, singing & festivals!)
+  const guitarProp = new THREE.Group();
+  guitarProp.position.set(0.04, 0.24, 0.27);
+  guitarProp.rotation.set(0.08, 0.06, -0.52);
+  const gLow = new THREE.Mesh(SHARED_CITIZEN_GEO.guitarBodyLow, SHARED_CITIZEN_MAT.guitarWood);
+  gLow.rotation.x = Math.PI / 2;
+  gLow.position.set(0, -0.04, 0);
+  const gHigh = new THREE.Mesh(SHARED_CITIZEN_GEO.guitarBodyHigh, SHARED_CITIZEN_MAT.guitarWood);
+  gHigh.rotation.x = Math.PI / 2;
+  gHigh.position.set(0, 0.08, 0);
+  const gHole = new THREE.Mesh(SHARED_CITIZEN_GEO.guitarHole, SHARED_CITIZEN_MAT.guitarDark);
+  gHole.rotation.x = Math.PI / 2;
+  gHole.position.set(0, 0.02, 0.004);
+  const gNeck = new THREE.Mesh(SHARED_CITIZEN_GEO.guitarNeck, SHARED_CITIZEN_MAT.guitarDark);
+  gNeck.position.set(0, 0.26, 0.004);
+  guitarProp.add(gLow, gHigh, gHole, gNeck);
+  guitarProp.visible = false;
+  upperBodyGroup.add(guitarProp);
+
+  // 8. Warm Steaming Ceramic Food/Tea Bowl (left hand) & Wooden Spoon (right hand)
+  const foodBowlProp = new THREE.Group();
+  foodBowlProp.position.set(0.02, -0.2, 0.07);
+  const fbOuter = new THREE.Mesh(SHARED_CITIZEN_GEO.bowlOuter, SHARED_CITIZEN_MAT.ceramicBowl);
+  fbOuter.position.y = 0.04;
+  const fbFill = new THREE.Mesh(SHARED_CITIZEN_GEO.bowlFill, SHARED_CITIZEN_MAT.soupGold);
+  fbFill.rotation.x = -Math.PI / 2;
+  fbFill.position.y = 0.036;
+  foodBowlProp.add(fbOuter, fbFill);
+  foodBowlProp.visible = false;
+  leftElbow.add(foodBowlProp);
+
+  const spoonProp = new THREE.Group();
+  spoonProp.position.set(-0.01, -0.2, 0.05);
+  spoonProp.rotation.x = Math.PI * 0.42;
+  const spStem = new THREE.Mesh(SHARED_CITIZEN_GEO.spoonStem, SHARED_CITIZEN_MAT.caneWood);
+  spStem.position.y = 0.08;
+  spoonProp.add(spStem);
+  spoonProp.visible = false;
+  rightElbow.add(spoonProp);
+
+  // 9. Warm Glowing Handheld Storybook Bamboo Lantern (left hand at dusk/night/fog/snow!)
+  const lanternProp = new THREE.Group();
+  lanternProp.position.set(0, -0.26, 0.06);
+  const lCap = new THREE.Mesh(SHARED_CITIZEN_GEO.lanternCap, SHARED_CITIZEN_MAT.brassMetal);
+  lCap.position.y = 0.06;
+  const lCore = new THREE.Mesh(SHARED_CITIZEN_GEO.lanternCore, SHARED_CITIZEN_MAT.lanternGlow);
+  const lBase = new THREE.Mesh(SHARED_CITIZEN_GEO.lanternBase, SHARED_CITIZEN_MAT.caneWood);
+  lBase.position.y = -0.06;
+  lanternProp.add(lCap, lCore, lBase);
+  lanternProp.visible = false;
+  leftElbow.add(lanternProp);
+
+  // --- Grounded Miniature Furniture & Workstations (Zero Floating Tools / Zero Standing Sleep!) ---
+  // A. Cozy Wooden Bed with Mattress, Pillow & Warm Quilted Blanket (for REAL horizontal sleeping!)
+  const sleepBedProp = new THREE.Group();
+  const bedFrame = new THREE.Mesh(SHARED_CITIZEN_GEO.bedFrame, SHARED_CITIZEN_MAT.bedWood);
+  bedFrame.position.set(0, 0.14, -0.05);
+  const bedHead = new THREE.Mesh(SHARED_CITIZEN_GEO.bedHeadboard, SHARED_CITIZEN_MAT.bedWood);
+  bedHead.position.set(0, 0.32, -0.78);
+  const bedFoot = new THREE.Mesh(SHARED_CITIZEN_GEO.bedFootboard, SHARED_CITIZEN_MAT.bedWood);
+  bedFoot.position.set(0, 0.22, 0.68);
+  const bedMat = new THREE.Mesh(SHARED_CITIZEN_GEO.bedMattress, SHARED_CITIZEN_MAT.bedMattress);
+  bedMat.position.set(0, 0.24, -0.05);
+  const bedPil = new THREE.Mesh(SHARED_CITIZEN_GEO.bedPillow, SHARED_CITIZEN_MAT.bedMattress);
+  bedPil.position.set(0, 0.34, -0.54);
+  const sleepBlanket = new THREE.Mesh(SHARED_CITIZEN_GEO.bedBlanket, SHARED_CITIZEN_MAT.bedBlanket);
+  sleepBlanket.position.set(0, 0.41, 0.14);
+  sleepBedProp.add(bedFrame, bedHead, bedFoot, bedMat, bedPil, sleepBlanket);
+  sleepBedProp.visible = false;
+  bodyGroup.add(sleepBedProp);
+
+  // B. Grounded Study/Coding Desk + Wooden Stool + Laptop sitting solidly on top!
+  const workDeskProp = new THREE.Group();
+  const stoolSeat = new THREE.Mesh(SHARED_CITIZEN_GEO.stoolTop, SHARED_CITIZEN_MAT.bedWood);
+  stoolSeat.position.set(0, 0.27, -0.02);
+  workDeskProp.add(stoolSeat);
+  for (const [lx, lz] of [[-0.1, -0.1], [0.1, -0.1], [-0.1, 0.08], [0.1, 0.08]]) {
+    const sl = new THREE.Mesh(SHARED_CITIZEN_GEO.stoolLeg, SHARED_CITIZEN_MAT.caneWood);
+    sl.position.set(lx, 0.13, lz);
+    workDeskProp.add(sl);
+  }
+  const dTop = new THREE.Mesh(SHARED_CITIZEN_GEO.deskTop, SHARED_CITIZEN_MAT.bedWood);
+  dTop.position.set(0, 0.52, 0.44);
+  workDeskProp.add(dTop);
+  for (const [lx, lz] of [[-0.31, 0.28], [0.31, 0.28], [-0.31, 0.6], [0.31, 0.6]]) {
+    const dl = new THREE.Mesh(SHARED_CITIZEN_GEO.deskLeg, SHARED_CITIZEN_MAT.caneWood);
+    dl.position.set(lx, 0.25, lz);
+    workDeskProp.add(dl);
+  }
+  const deskLpBase = new THREE.Mesh(SHARED_CITIZEN_GEO.laptopBase, SHARED_CITIZEN_MAT.laptopChassis);
+  deskLpBase.position.set(0, 0.56, 0.41);
+  const deskLpKeys = new THREE.Mesh(SHARED_CITIZEN_GEO.laptopKeyboard, SHARED_CITIZEN_MAT.laptopKeyMat);
+  deskLpKeys.position.set(0, 0.572, 0.41);
+  const deskLpLid = new THREE.Mesh(SHARED_CITIZEN_GEO.laptopLid, SHARED_CITIZEN_MAT.laptopChassis);
+  deskLpLid.position.set(0, 0.655, 0.52);
+  deskLpLid.rotation.x = 0.24;
+  const deskLpScreen = new THREE.Mesh(SHARED_CITIZEN_GEO.laptopScreen, SHARED_CITIZEN_MAT.laptopScreenGlow);
+  deskLpScreen.position.set(0, 0.655, 0.508);
+  deskLpScreen.rotation.y = Math.PI;
+  deskLpScreen.rotation.x = -0.24;
+  workDeskProp.add(deskLpBase, deskLpKeys, deskLpLid, deskLpScreen);
+  workDeskProp.visible = false;
+  bodyGroup.add(workDeskProp);
+
+  // C. Grounded Carpentry Workbench with Timber Beam directly in front of craftsman
+  const workbenchProp = new THREE.Group();
+  const wbTop = new THREE.Mesh(SHARED_CITIZEN_GEO.benchTop, SHARED_CITIZEN_MAT.bedWood);
+  wbTop.position.set(0, 0.54, 0.52);
+  workbenchProp.add(wbTop);
+  for (const [lx, lz] of [[-0.34, 0.36], [0.34, 0.36], [-0.34, 0.68], [0.34, 0.68]]) {
+    const wl = new THREE.Mesh(SHARED_CITIZEN_GEO.deskLeg, SHARED_CITIZEN_MAT.caneWood);
+    wl.position.set(lx, 0.26, lz);
+    workbenchProp.add(wl);
+  }
+  const wbTimber = new THREE.Mesh(SHARED_CITIZEN_GEO.benchTimber, SHARED_CITIZEN_MAT.timberPlankMat);
+  wbTimber.position.set(0, 0.62, 0.5);
+  workbenchProp.add(wbTimber);
+  workbenchProp.visible = false;
+  bodyGroup.add(workbenchProp);
+
+  // D. Grounded Raised Garden Planter Bed with Lush Sprouts directly in front of gardener
+  const gardenPlotProp = new THREE.Group();
+  const gpBox = new THREE.Mesh(SHARED_CITIZEN_GEO.gardenFrame, SHARED_CITIZEN_MAT.bedWood);
+  gpBox.position.set(0, 0.09, 0.68);
+  const gpSoil = new THREE.Mesh(SHARED_CITIZEN_GEO.gardenSoil, SHARED_CITIZEN_MAT.gardenSoilMat);
+  gpSoil.position.set(0, 0.13, 0.68);
+  gardenPlotProp.add(gpBox, gpSoil);
+  for (const [sx, sz] of [[-0.22, 0.58], [0, 0.62], [0.22, 0.58], [-0.14, 0.78], [0.16, 0.76]]) {
+    const sprout = new THREE.Mesh(SHARED_CITIZEN_GEO.gardenSprout, SHARED_CITIZEN_MAT.gardenLeafMat);
+    sprout.position.set(sx, 0.24, sz);
+    gardenPlotProp.add(sprout);
+  }
+  gardenPlotProp.visible = false;
+  bodyGroup.add(gardenPlotProp);
+
+  // E. Grounded Wooden Artist Easel + Canvas directly in front of painter
+  const easelProp = new THREE.Group();
+  const eLegL = new THREE.Mesh(SHARED_CITIZEN_GEO.easelLeg, SHARED_CITIZEN_MAT.caneWood);
+  eLegL.position.set(-0.2, 0.5, 0.64);
+  eLegL.rotation.z = -0.14;
+  const eLegR = new THREE.Mesh(SHARED_CITIZEN_GEO.easelLeg, SHARED_CITIZEN_MAT.caneWood);
+  eLegR.position.set(0.2, 0.5, 0.64);
+  eLegR.rotation.z = 0.14;
+  const eLegBack = new THREE.Mesh(SHARED_CITIZEN_GEO.easelLeg, SHARED_CITIZEN_MAT.caneWood);
+  eLegBack.position.set(0, 0.48, 0.84);
+  eLegBack.rotation.x = 0.34;
+  const eCanvas = new THREE.Mesh(SHARED_CITIZEN_GEO.easelCanvas, SHARED_CITIZEN_MAT.canvasMat);
+  eCanvas.position.set(0, 0.78, 0.62);
+  eCanvas.rotation.x = -0.16;
+  const eSky = new THREE.Mesh(SHARED_CITIZEN_GEO.paletteDab, SHARED_CITIZEN_MAT.paintTeal);
+  eSky.scale.set(5.5, 3.0, 0.5);
+  eSky.position.set(0, 0.84, 0.595);
+  const eSun = new THREE.Mesh(SHARED_CITIZEN_GEO.paletteDab, SHARED_CITIZEN_MAT.paintGold);
+  eSun.scale.set(2.2, 2.2, 0.5);
+  eSun.position.set(0.11, 0.86, 0.592);
+  easelProp.add(eLegL, eLegR, eLegBack, eCanvas, eSky, eSun);
+  easelProp.visible = false;
+  bodyGroup.add(easelProp);
+
+  // F. Grounded Wooden Market / Clinic / Civic Work Table with Basket & Open Ledger
+  const workTableProp = new THREE.Group();
+  const wtTop = new THREE.Mesh(SHARED_CITIZEN_GEO.deskTop, SHARED_CITIZEN_MAT.bedWood);
+  wtTop.position.set(0, 0.54, 0.52);
+  workTableProp.add(wtTop);
+  for (const [lx, lz] of [[-0.31, 0.36], [0.31, 0.36], [-0.31, 0.68], [0.31, 0.68]]) {
+    const wl = new THREE.Mesh(SHARED_CITIZEN_GEO.deskLeg, SHARED_CITIZEN_MAT.caneWood);
+    wl.position.set(lx, 0.26, lz);
+    workTableProp.add(wl);
+  }
+  const wtBasket = new THREE.Mesh(SHARED_CITIZEN_GEO.crateBasket, SHARED_CITIZEN_MAT.timberPlankMat);
+  wtBasket.position.set(-0.18, 0.65, 0.52);
+  const wtLedger = new THREE.Mesh(SHARED_CITIZEN_GEO.ledgerBook, SHARED_CITIZEN_MAT.canvasMat);
+  wtLedger.position.set(0.14, 0.59, 0.5);
+  workTableProp.add(wtBasket, wtLedger);
+  workTableProp.visible = false;
+  bodyGroup.add(workTableProp);
+
   // Leaf umbrella for rainy weather (mounted on upperBodyGroup so it moves naturally with torso & gait!)
   const umbrella = new THREE.Group();
   const handle = new THREE.Mesh(
@@ -2025,6 +2781,36 @@ export function buildCitizenRig(
   ballotMarker.position.y = 1.82;
   ballotMarker.visible = false;
   bodyGroup.add(ballotMarker);
+
+  // Expressive floating 3D overhead emotion icon + aura halo & accent sparks (angry / envious / greedy)
+  const overheadMats = getSharedOverheadEmotionMaterials();
+  const emotionEffectGroup = new THREE.Group();
+  emotionEffectGroup.position.set(0, 2.02, 0);
+  emotionEffectGroup.visible = false;
+
+  const emotionSprite = new THREE.Sprite(overheadMats.sprite.angry);
+  emotionSprite.scale.set(0.46, 0.46, 1);
+  emotionSprite.renderOrder = 6;
+  emotionEffectGroup.add(emotionSprite);
+
+  const emotionHalo = new THREE.Mesh(
+    SHARED_CITIZEN_GEO.emotionHalo,
+    overheadMats.halo.angry
+  );
+  emotionHalo.rotation.x = Math.PI / 2;
+  emotionHalo.position.y = -0.18;
+  emotionEffectGroup.add(emotionHalo);
+
+  const emotionSparks: THREE.Mesh[] = [];
+  for (let s = 0; s < 3; s++) {
+    const spark = new THREE.Mesh(
+      SHARED_CITIZEN_GEO.emotionSpark,
+      overheadMats.spark.angry
+    );
+    emotionEffectGroup.add(spark);
+    emotionSparks.push(spark);
+  }
+  bodyGroup.add(emotionEffectGroup);
 
   // Invisible hit proxy cylinder for effortless raycasting
   const hitProxy = new THREE.Mesh(
@@ -2056,13 +2842,48 @@ export function buildCitizenRig(
     rightArm: rightShoulder,
     scarf,
     umbrella,
+    childCap,
+    youthScarf,
+    adultTrim,
+    elderGlasses,
+    elderCane,
+    laptopProp,
+    phoneProp,
+    craftToolProp,
+    artBrushProp,
+    artPaletteProp,
+    fishingRodProp,
+    fishingSceneProp,
+    fishingBobber,
+    fishingRipple,
+    fishingFish,
+    wateringCanProp,
+    guitarProp,
+    foodBowlProp,
+    spoonProp,
+    lanternProp,
+    sleepBedProp,
+    sleepBlanket,
+    workDeskProp,
+    workbenchProp,
+    gardenPlotProp,
+    easelProp,
+    workTableProp,
+    shadow,
     selectionRing,
     ballotMarker,
     officialBadge,
+    emotionEffectGroup,
+    emotionSprite,
+    emotionHalo,
+    emotionSparks,
+    activeOverheadEmotion: 'none',
     hitProxy,
     outfitMat,
     hairMat,
     baseHairHex,
+    lastHairGrayFactor: isElder ? 1 : 0,
+    currentScale: 1,
     isElderHair: isElder,
     anim: {
       yaw: 0,
@@ -2077,6 +2898,21 @@ export function buildCitizenRig(
       singWeight: 0,
       workWeight: 0,
       sleepWeight: 0,
+      codeWeight: 0,
+      phoneWeight: 0,
+      craftWeight: 0,
+      artWeight: 0,
+      fishWeight: 0,
+      gardenWeight: 0,
+      eatWeight: 0,
+      angryWeight: 0,
+      squash: 0,
+      squashVel: 0,
+      turnBank: 0,
+      idleActKind: citizenId % 4,
+      idleActTimer: 2.0 + (citizenId % 5) * 0.9,
+      fxCooldown: 0.2 + (citizenId % 6) * 0.12,
+      lastStepSign: 1,
     },
   };
 }

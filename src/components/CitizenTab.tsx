@@ -1,28 +1,38 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   Award,
   BookOpen,
+  Brain,
   Briefcase,
+  Calendar,
+  ChevronRight,
   Clock,
   Cloud,
   CloudRain,
   Coins,
   Compass,
   Crosshair,
+  Eye,
+  Flame,
   Frown,
   GitBranch,
   Heart,
   HeartCrack,
   Home,
   Lightbulb,
+  Loader2,
   Moon,
   MoonStar,
   Music,
+  Network,
   PawPrint,
+  RefreshCw,
   ScrollText,
+  Search,
   ShieldCheck,
+  SlidersHorizontal,
   Smile,
   Sparkles,
   Sprout,
@@ -31,8 +41,23 @@ import {
   Users,
   Utensils,
   Video,
+  X,
 } from 'lucide-react';
-import { EMOTION_LABELS, getEconomicTier, OFFICE_META, VALUE_LABELS } from '../sim/engine';
+import {
+  requestCitizenAIDailyDiary,
+  requestCitizenAIThought,
+} from '../lib/citizenAi';
+import {
+  DAYS_PER_YEAR,
+  EMOTION_LABELS,
+  getDaysUntilNextBirthday,
+  getEconomicTier,
+  HUMAN_FLAW_META,
+  OFFICE_META,
+  SKILL_DOMAINS_META,
+  TRAIT_AXES_META,
+  VALUE_LABELS,
+} from '../sim/engine';
 import {
   ActivityKind,
   Citizen,
@@ -40,10 +65,17 @@ import {
   CitizenEmotionType,
   DeceasedAncestor,
   DiaryEntryCategory,
+  FriendshipRelationTag,
+  LifeStage,
   MilestoneCategory,
+  SkillDomain,
   ValueAxis,
   WorldState,
 } from '../sim/types';
+import { CitizenSkillsChart } from './CitizenSkillsChart';
+import { ExemplaryCitizensBoard } from './ExemplaryCitizensBoard';
+import { InteractionTimelineChart } from './InteractionTimelineChart';
+import { RelationshipNetworkGraph } from './RelationshipNetworkGraph';
 
 interface CitizenTabProps {
   world: WorldState;
@@ -52,6 +84,7 @@ interface CitizenTabProps {
   onSelectCitizen: (id: number | null) => void;
   onFocusCitizen: (id: number) => void;
   onStopFollow: () => void;
+  onWorldMutated?: () => void;
 }
 
 const DIARY_CATEGORY_META: Record<
@@ -179,6 +212,21 @@ const EMOTION_UI: Record<
     iconColor: 'text-[#5c4f7a] dark:text-[#b9ace0]',
     bgTone: 'bg-[#f3f0f8] border-[#d6cee6] dark:bg-[#1d1829] dark:border-[#3a3052]',
   },
+  angry: {
+    Icon: Flame,
+    iconColor: 'text-[#c92a2a] dark:text-[#ff7b7b]',
+    bgTone: 'bg-[#fef0f0] border-[#f4c7c7] dark:bg-[#2f1414] dark:border-[#5e2727]',
+  },
+  envious: {
+    Icon: Eye,
+    iconColor: 'text-[#1b7a3d] dark:text-[#74e89b]',
+    bgTone: 'bg-[#eefaf1] border-[#bfe5ca] dark:bg-[#102918] dark:border-[#245735]',
+  },
+  greedy: {
+    Icon: Coins,
+    iconColor: 'text-[#b56c08] dark:text-[#ffd15c]',
+    bgTone: 'bg-[#fff7e3] border-[#f0d9a3] dark:bg-[#2b200c] dark:border-[#574016]',
+  },
 };
 
 const MILESTONE_CATEGORY_META: Record<
@@ -288,11 +336,48 @@ type FamilyPersonNode = {
   id: number;
   name: string;
   subtitle: string;
+  stage?: LifeStage;
+  birthDay?: number;
   deceased: boolean;
   passedDay?: number;
   parentIds: number[];
+  siblingIds: number[];
   childrenIds: number[];
 };
+
+const STAGE_BADGE_TONE: Record<LifeStage, string> = {
+  'Trẻ em':
+    'border-[#f0d8a8] bg-[#fef8ea] text-[#9a6310] dark:border-[#523f19] dark:bg-[#292010] dark:text-[#f5cb6e]',
+  'Thanh niên':
+    'border-[#bfe0df] bg-[#edf9f8] text-[#1c6b66] dark:border-[#244f4c] dark:bg-[#102927] dark:text-[#74e0d8]',
+  'Trưởng thành':
+    'border-[#c5ddd0] bg-[#eff8f3] text-[#1f6a43] dark:border-[#2a523e] dark:bg-[#13291f] dark:text-[#78e0aa]',
+  'Cao tuổi':
+    'border-[#d8d3e8] bg-[#f6f4fb] text-[#594782] dark:border-[#3c3354] dark:bg-[#1f1a2c] dark:text-[#c7b5f0]',
+};
+
+const RELATION_TAG_TONE: Record<FriendshipRelationTag, string> = {
+  'Bạn đời':
+    'border-[#f0ccd4] bg-[#fef1f4] text-[#b83b54] dark:border-[#572936] dark:bg-[#2b151c] dark:text-[#fa93a8]',
+  'Người yêu':
+    'border-[#f2d0d8] bg-[#fff2f5] text-[#be425b] dark:border-[#592b38] dark:bg-[#2d161d] dark:text-[#fba0b2]',
+  'Gia đình':
+    'border-[#ebd9b5] bg-[#fdf8ea] text-[#966110] dark:border-[#523f1a] dark:bg-[#292010] dark:text-[#f5cc6e]',
+  'Bạn thân':
+    'border-[#c5ddd0] bg-[#eff8f3] text-[#1f6a43] dark:border-[#2a523e] dark:bg-[#13291f] dark:text-[#78e0aa]',
+  'Đồng nghiệp':
+    'border-[#c5ddea] bg-[#f0f7fc] text-[#1f6582] dark:border-[#284857] dark:bg-[#12242d] dark:text-[#7bd5f5]',
+  'Quen biết':
+    'border-[#d4dfd7] bg-[#f4f8f5] text-[#455c4f] dark:border-[#2b4237] dark:bg-[#13211b] dark:text-[#a8c2b4]',
+  'Bất đồng':
+    'border-[#eccfc7] bg-[#fdf3f0] text-[#a84434] dark:border-[#542d26] dark:bg-[#291714] dark:text-[#f29c8c]',
+};
+
+function formatBirthDayLabel(birthDay?: number): string {
+  if (typeof birthDay !== 'number') return 'Thế hệ lập làng';
+  if (birthDay >= 1) return `Ngày ${birthDay}`;
+  return `Trước lập làng (N${birthDay})`;
+}
 
 function resolvePersonById(world: WorldState, id: number): FamilyPersonNode | null {
   const living = world.citizens.find((c) => c.id === id);
@@ -301,8 +386,11 @@ function resolvePersonById(world: WorldState, id: number): FamilyPersonNode | nu
       id: living.id,
       name: living.name,
       subtitle: `${living.age}t · ${living.job}`,
+      stage: living.stage,
+      birthDay: living.birthDay,
       deceased: false,
       parentIds: living.parentIds || [],
+      siblingIds: living.siblingIds || [],
       childrenIds: living.childrenIds || [],
     };
   }
@@ -312,9 +400,11 @@ function resolvePersonById(world: WorldState, id: number): FamilyPersonNode | nu
       id: anc.id,
       name: anc.name,
       subtitle: `Đã khuất (N${anc.passedDay}, thọ ${anc.ageAtPassing}t)`,
+      birthDay: anc.birthDay,
       deceased: true,
       passedDay: anc.passedDay,
       parentIds: anc.parentIds || [],
+      siblingIds: anc.siblingIds || [],
       childrenIds: anc.childrenIds || [],
     };
   }
@@ -328,77 +418,338 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
   onSelectCitizen,
   onFocusCitizen,
   onStopFollow,
+  onWorldMutated,
 }) => {
-  const [subTab, setSubTab] = useState<'profile' | 'biography' | 'family' | 'diary'>('profile');
+  const [subTab, setSubTab] = useState<'profile' | 'relationships' | 'biography' | 'family' | 'diary'>('profile');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [skillFilter, setSkillFilter] = useState<'all' | SkillDomain>('all');
+  const [onlyProficient, setOnlyProficient] = useState(false);
+  const [timelinePartnerId, setTimelinePartnerId] = useState<number | null>(null);
   const [diaryMode, setDiaryMode] = useState<'activities' | 'prose'>('activities');
   const [diaryFilter, setDiaryFilter] = useState<'all' | DiaryEntryCategory>('all');
   const [activityFilter, setActivityFilter] = useState<'all' | ActivityKind>('all');
   const [milestoneFilter, setMilestoneFilter] = useState<'all' | MilestoneCategory>('all');
+  const [aiThinking, setAiThinking] = useState(false);
+  const [aiThinkError, setAiThinkError] = useState<string | null>(null);
+  const [aiDiaryLoading, setAiDiaryLoading] = useState(false);
+  const [aiDiaryError, setAiDiaryError] = useState<string | null>(null);
+  const autoDiaryRequestedRef = useRef<Set<string>>(new Set());
 
   const citizen = world.citizens.find((c) => c.id === selectedCitizenId) || null;
+  const citizenId = citizen?.id ?? null;
+
+  useEffect(() => {
+    setAiThinkError(null);
+    setAiDiaryError(null);
+    setTimelinePartnerId(null);
+  }, [citizenId]);
+
+  // Automatically compose today's 1-sentence personal diary via Gemini when viewing Nhật ký cá nhân
+  useEffect(() => {
+    if (subTab !== 'diary' || !citizen) return;
+    const alreadyWrittenToday = (citizen.aiDiaryDays || []).includes(world.day);
+    const key = `${citizen.id}-${world.day}`;
+    if (alreadyWrittenToday || autoDiaryRequestedRef.current.has(key)) return;
+
+    autoDiaryRequestedRef.current.add(key);
+    const controller = new AbortController();
+    setAiDiaryLoading(true);
+    setAiDiaryError(null);
+
+    requestCitizenAIDailyDiary(world, citizen, controller.signal)
+      .then(() => {
+        onWorldMutated?.();
+      })
+      .catch((err: any) => {
+        if (err?.name === 'AbortError') {
+          autoDiaryRequestedRef.current.delete(key);
+          return;
+        }
+        setAiDiaryError(err?.message || 'Không thể sinh câu nhật ký hôm nay từ Gemini AI.');
+      })
+      .finally(() => {
+        setAiDiaryLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [subTab, citizenId, world.day]);
+
+  const handleTriggerAIThink = async () => {
+    if (!citizen || aiThinking) return;
+    setAiThinking(true);
+    setAiThinkError(null);
+    try {
+      await requestCitizenAIThought(world, citizen);
+      onWorldMutated?.();
+    } catch (err: any) {
+      setAiThinkError(err?.message || 'Không thể kết nối Gemini AI để cư dân suy luận.');
+    } finally {
+      setAiThinking(false);
+    }
+  };
+
+  const handleGenerateDailyDiary = async () => {
+    if (!citizen || aiDiaryLoading) return;
+    setAiDiaryLoading(true);
+    setAiDiaryError(null);
+    try {
+      await requestCitizenAIDailyDiary(world, citizen);
+      autoDiaryRequestedRef.current.add(`${citizen.id}-${world.day}`);
+      onWorldMutated?.();
+    } catch (err: any) {
+      setAiDiaryError(err?.message || 'Không thể sinh câu nhật ký hôm nay từ Gemini AI.');
+    } finally {
+      setAiDiaryLoading(false);
+    }
+  };
 
   if (!citizen) {
+    const normalizeText = (text: string) =>
+      text
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd');
+
+    const normalizedQuery = normalizeText(searchQuery.trim());
+    const activeSkillMeta =
+      skillFilter === 'all'
+        ? null
+        : SKILL_DOMAINS_META.find((m) => m.key === skillFilter) || null;
+
+    const filteredCitizens = world.citizens
+      .filter((c) => {
+        if (normalizedQuery) {
+          const officeTitle = c.civicOffice ? OFFICE_META[c.civicOffice].shortTitle : '';
+          const specLabel = c.assignedSpecialization
+            ? SKILL_DOMAINS_META.find((m) => m.key === c.assignedSpecialization)?.label || ''
+            : '';
+          const haystack = normalizeText(
+            `${c.name} ${c.job} ${c.activity} ${officeTitle} ${specLabel}`
+          );
+          if (!haystack.includes(normalizedQuery)) return false;
+        }
+
+        if (skillFilter !== 'all') {
+          const score = Math.round(c.skills?.[skillFilter] ?? 0);
+          if (onlyProficient) {
+            return score >= 60;
+          }
+          const topKey = c.skills
+            ? SKILL_DOMAINS_META.reduce((best, item) =>
+                (c.skills[item.key] ?? 0) > (c.skills[best.key] ?? 0) ? item : best
+              ).key
+            : null;
+          return (
+            score >= 55 ||
+            c.assignedSpecialization === skillFilter ||
+            (c.age > 4 && topKey === skillFilter)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (skillFilter !== 'all') {
+          const diff = (b.skills?.[skillFilter] ?? 0) - (a.skills?.[skillFilter] ?? 0);
+          if (diff !== 0) return diff;
+        }
+        return a.id - b.id;
+      });
+
+    const hasActiveFilters = Boolean(normalizedQuery) || skillFilter !== 'all';
+
     return (
       <div className="space-y-3">
-        <div className="flex items-baseline justify-between">
+        <div className="flex items-baseline justify-between gap-2">
           <h3 className="font-display text-base font-semibold text-[#17231d] dark:text-[#f2f8f4]">
-            Cư dân thung lũng ({world.citizens.length})
+            Cư dân thung lũng ({filteredCitizens.length}
+            {hasActiveFilters ? `/${world.citizens.length}` : ''})
           </h3>
           <span className="text-[11px] text-[#52665b] dark:text-[#a6bfb1]">
             Bấm để quan sát đời sống
           </span>
         </div>
 
-        <div className="divide-y divide-[#e6ece5] rounded-xl border border-[#d6dfd5] bg-[#ffffff] dark:divide-[#263b31] dark:border-[#2c4338] dark:bg-[#16241f]">
-          {world.citizens.map((c) => {
-            const officeMeta = c.civicOffice ? OFFICE_META[c.civicOffice] : null;
-            const tier = c.economicTier || getEconomicTier(c.wealth ?? 50);
-            const tierColor =
-              tier === 'Sung túc'
-                ? 'text-[#9e6b10] dark:text-[#f2c464]'
-                : tier === 'Khó khăn'
-                  ? 'text-[#a34d3b] dark:text-[#f09d8b]'
-                  : 'text-[#5d7166] dark:text-[#99b3a5]';
-            return (
+        {/* Exemplary Citizens Honor Board */}
+        <ExemplaryCitizensBoard
+          world={world}
+          onSelectCitizen={onSelectCitizen}
+          onFocusCitizen={onFocusCitizen}
+        />
+
+        {/* Search Input + Skill Specialization Filters */}
+        <div className="space-y-2 rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-3 dark:border-[#2c4338] dark:bg-[#16241f]">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#647a6e] dark:text-[#90ad9f]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm tên cư dân, nghề nghiệp, hoạt động..."
+              aria-label="Tìm kiếm cư dân"
+              className="w-full rounded-lg border border-[#d4dfd5] bg-[#f7faf7] py-1.5 pr-7 pl-8 text-xs text-[#17231d] placeholder:text-[#6e8277] focus:border-[#247a50] focus:bg-[#ffffff] focus:outline-none dark:border-[#2c4338] dark:bg-[#101d18] dark:text-[#f0f7f3] dark:placeholder:text-[#829f90] dark:focus:border-[#6de0a3] dark:focus:bg-[#13241d]"
+            />
+            {searchQuery && (
               <button
-                key={c.id}
                 type="button"
-                onClick={() => {
-                  onSelectCitizen(c.id);
-                  onFocusCitizen(c.id);
-                }}
-                className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[#f0f5f0] dark:hover:bg-[#1e3129]"
+                onClick={() => setSearchQuery('')}
+                aria-label="Xóa từ khóa tìm kiếm"
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[#5c7065] hover:bg-[#e6efe7] hover:text-[#17231d] dark:text-[#9cb7a8] dark:hover:bg-[#1f342a] dark:hover:text-[#f0f7f3]"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 truncate text-xs font-semibold text-[#17231d] dark:text-[#f2f8f4]">
-                    <span className="truncate">{c.name}</span>
-                    <EmotionIconBadge emotion={c.emotion} size="sm" />
-                    <span className="shrink-0 font-normal text-[#566a5f] dark:text-[#a4bdb0]">
-                      · {c.age}t
-                    </span>
-                    {officeMeta && (
-                      <span className="shrink-0 rounded bg-[#e6f4ec] px-1.5 py-0.5 text-[10px] font-semibold text-[#1e6d44] dark:bg-[#1d382b] dark:text-[#78e0aa]">
-                        {officeMeta.shortTitle}
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setSkillFilter('all');
+                setOnlyProficient(false);
+              }}
+              className={`whitespace-nowrap rounded-md px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                skillFilter === 'all'
+                  ? 'bg-[#247a50] text-white'
+                  : 'border border-[#d8e1d7] bg-[#f7faf7] text-[#42554a] hover:bg-[#edf3ec] dark:border-[#2a4035] dark:bg-[#111f19] dark:text-[#b4cabe] dark:hover:bg-[#192c24]'
+              }`}
+            >
+              Tất cả
+            </button>
+            {SKILL_DOMAINS_META.map((meta) => {
+              const active = skillFilter === meta.key;
+              return (
+                <button
+                  key={meta.key}
+                  type="button"
+                  onClick={() => setSkillFilter(active ? 'all' : meta.key)}
+                  className={`whitespace-nowrap rounded-md px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                    active
+                      ? 'bg-[#247a50] text-white'
+                      : 'border border-[#d8e1d7] bg-[#f7faf7] text-[#42554a] hover:bg-[#edf3ec] dark:border-[#2a4035] dark:bg-[#111f19] dark:text-[#b4cabe] dark:hover:bg-[#192c24]'
+                  }`}
+                >
+                  {meta.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeSkillMeta && (
+            <div className="flex items-center justify-between gap-2 border-t border-[#e8efe8] pt-2 text-[10.5px] dark:border-[#24382e]">
+              <span className="truncate text-[#4d6257] dark:text-[#a8c2b4]">
+                Xếp hạng theo <strong className="font-semibold text-[#17231d] dark:text-[#f2f8f4]">{activeSkillMeta.label}</strong> cao nhất
+              </span>
+              <button
+                type="button"
+                onClick={() => setOnlyProficient((v) => !v)}
+                className={`shrink-0 whitespace-nowrap rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                  onlyProficient
+                    ? 'border-[#247a50] bg-[#e9f6ef] text-[#1b643f] dark:border-[#5fd69b] dark:bg-[#143023] dark:text-[#7ee2ae]'
+                    : 'border-[#d6e0d7] bg-transparent text-[#55695e] hover:border-[#247a50] dark:border-[#2b4337] dark:text-[#9cb7a8]'
+                }`}
+              >
+                {onlyProficient ? 'Đang lọc: Giỏi ≥60' : 'Chỉ lọc giỏi (≥60)'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {filteredCitizens.length > 0 ? (
+          <div className="divide-y divide-[#e6ece5] rounded-xl border border-[#d6dfd5] bg-[#ffffff] dark:divide-[#263b31] dark:border-[#2c4338] dark:bg-[#16241f]">
+            {filteredCitizens.map((c) => {
+              const officeMeta = c.civicOffice ? OFFICE_META[c.civicOffice] : null;
+              const tier = c.economicTier || getEconomicTier(c.wealth ?? 50);
+              const tierColor =
+                tier === 'Sung túc'
+                  ? 'text-[#9e6b10] dark:text-[#f2c464]'
+                  : tier === 'Khó khăn'
+                    ? 'text-[#a34d3b] dark:text-[#f09d8b]'
+                    : 'text-[#5d7166] dark:text-[#99b3a5]';
+              const topSkillMeta =
+                c.age > 4 && c.skills
+                  ? SKILL_DOMAINS_META.reduce((best, item) =>
+                      (c.skills[item.key] ?? 0) > (c.skills[best.key] ?? 0) ? item : best
+                    )
+                  : null;
+              const filteredSkillScore =
+                skillFilter !== 'all' ? Math.round(c.skills?.[skillFilter] ?? 0) : null;
+              const isAssignedMatch =
+                skillFilter !== 'all' && c.assignedSpecialization === skillFilter;
+
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectCitizen(c.id);
+                    onFocusCitizen(c.id);
+                  }}
+                  className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[#f0f5f0] dark:hover:bg-[#1e3129]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 truncate text-xs font-semibold text-[#17231d] dark:text-[#f2f8f4]">
+                      <span className="truncate">{c.name}</span>
+                      <EmotionIconBadge emotion={c.emotion} size="sm" />
+                      <span className="shrink-0 font-normal text-[#566a5f] dark:text-[#a4bdb0]">
+                        · {c.age}t
                       </span>
+                      {officeMeta && (
+                        <span className="shrink-0 rounded bg-[#e6f4ec] px-1.5 py-0.5 text-[10px] font-semibold text-[#1e6d44] dark:bg-[#1d382b] dark:text-[#78e0aa]">
+                          {officeMeta.shortTitle}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-[#4e6257] dark:text-[#b2c9bc]">
+                      {c.activity}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="text-[11px] font-medium text-[#1f7046] dark:text-[#72dfa6]">
+                      {c.job}
+                    </div>
+                    {activeSkillMeta && filteredSkillScore !== null ? (
+                      <div className="font-mono-tabular text-[10.5px] font-semibold text-[#1d6640] dark:text-[#78e0aa]">
+                        {activeSkillMeta.label} {filteredSkillScore}/100
+                        {isAssignedMatch ? ' · Đang theo' : ''}
+                      </div>
+                    ) : (
+                      <div
+                        className={`text-[10.5px] font-medium ${c.age <= 4 ? 'text-[#5d7166] dark:text-[#99b3a5]' : tierColor}`}
+                      >
+                        {c.age <= 4
+                          ? 'Cùng cha mẹ'
+                          : topSkillMeta
+                            ? `${topSkillMeta.label} · ${tier}`
+                            : tier}
+                        {c.pet ? ` · ${c.pet.type}` : ''}
+                      </div>
                     )}
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] text-[#4e6257] dark:text-[#b2c9bc]">
-                    {c.activity}
-                  </div>
-                </div>
-                <div className="shrink-0 text-right">
-                  <div className="text-[11px] font-medium text-[#1f7046] dark:text-[#72dfa6]">
-                    {c.job}
-                  </div>
-                  <div className={`text-[10.5px] font-medium ${tierColor}`}>
-                    {tier}
-                    {c.pet ? ` · ${c.pet.type}` : ''}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-[#cfd9cf] bg-[#ffffff] p-5 text-center dark:border-[#2c4338] dark:bg-[#16241f]">
+            <p className="text-xs text-[#55695e] dark:text-[#9cb7a8]">
+              Không tìm thấy cư dân nào phù hợp với bộ lọc hiện tại.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setSkillFilter('all');
+                setOnlyProficient(false);
+              }}
+              className="mt-2.5 inline-flex items-center gap-1 rounded-lg border border-[#c8d8cc] bg-[#f4f9f5] px-3 py-1.5 text-[11px] font-semibold text-[#1e6a44] hover:bg-[#e8f4ec] dark:border-[#2c4c3c] dark:bg-[#13261d] dark:text-[#78e0aa] dark:hover:bg-[#1a3327]"
+            >
+              Đặt lại bộ lọc
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -446,8 +797,11 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
           id: match.id,
           name: match.name,
           subtitle: `${match.age}t · ${match.job}`,
+          stage: match.stage,
+          birthDay: match.birthDay,
           deceased: false,
           parentIds: match.parentIds || [],
+          siblingIds: match.siblingIds || [],
           childrenIds: match.childrenIds || [],
         });
       } else {
@@ -457,6 +811,7 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
           subtitle: 'Thế hệ trước',
           deceased: true,
           parentIds: [],
+          siblingIds: [],
           childrenIds: [],
         });
       }
@@ -475,24 +830,31 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
   }
   const grandparentNodes = Array.from(grandparentMap.values());
 
-  // Siblings (living or deceased sharing at least one parentId)
-  const siblingNodes: FamilyPersonNode[] = [];
+  // Siblings resolved from explicit siblingIds + shared parentIds (both living & deceased, deduplicated)
+  const siblingMap = new Map<number, FamilyPersonNode>();
+  for (const sid of citizen.siblingIds || []) {
+    if (sid === citizen.id || siblingMap.has(sid)) continue;
+    const resolved = resolvePersonById(world, sid);
+    if (resolved) siblingMap.set(sid, resolved);
+  }
   if ((citizen.parentIds || []).length > 0) {
     const pSet = new Set(citizen.parentIds);
     for (const cand of world.citizens) {
-      if (cand.id === citizen.id) continue;
+      if (cand.id === citizen.id || siblingMap.has(cand.id)) continue;
       if ((cand.parentIds || []).some((pid) => pSet.has(pid))) {
-        siblingNodes.push({
-          id: cand.id,
-          name: cand.name,
-          subtitle: `${cand.age}t · ${cand.job}`,
-          deceased: false,
-          parentIds: cand.parentIds || [],
-          childrenIds: cand.childrenIds || [],
-        });
+        const resolved = resolvePersonById(world, cand.id);
+        if (resolved) siblingMap.set(cand.id, resolved);
+      }
+    }
+    for (const anc of world.deceasedAncestors || []) {
+      if (anc.id === citizen.id || siblingMap.has(anc.id)) continue;
+      if ((anc.parentIds || []).some((pid) => pSet.has(pid))) {
+        const resolved = resolvePersonById(world, anc.id);
+        if (resolved) siblingMap.set(anc.id, resolved);
       }
     }
   }
+  const siblingNodes = Array.from(siblingMap.values());
 
   // Children & Grandchildren
   const childNodes: Array<{
@@ -520,6 +882,12 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
     (childNodes.some((c) => c.grandchildren.length > 0) ? 1 : 0);
 
   const marriageHistory = citizen.marriageHistory || [];
+  const daysToNextBirthday = getDaysUntilNextBirthday(
+    world.day,
+    typeof citizen.birthDay === 'number'
+      ? citizen.birthDay
+      : world.day - citizen.age * DAYS_PER_YEAR
+  );
 
   const jumpToCitizen = (targetId: number) => {
     const living = world.citizens.find((c: Citizen) => c.id === targetId);
@@ -530,37 +898,56 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
 
   const renderPersonCard = (node: FamilyPersonNode, roleLabel?: string) => {
     const isClickable = !node.deceased && node.id > 0;
+    const stageTone = node.stage ? STAGE_BADGE_TONE[node.stage] : '';
     return (
       <button
         key={`${roleLabel || 'p'}-${node.id}-${node.name}`}
         type="button"
         disabled={!isClickable}
         onClick={() => isClickable && jumpToCitizen(node.id)}
-        className={`flex min-w-0 flex-1 flex-col rounded-lg border px-2.5 py-2 text-left transition-colors ${
+        className={`group flex min-w-0 flex-1 flex-col rounded-lg border px-2.5 py-2 text-left transition-colors ${
           node.deceased
             ? 'cursor-default border-[#dcdad5] bg-[#f4f3ef] text-[#5c5a55] dark:border-[#343638] dark:bg-[#191d1d] dark:text-[#a6ada9]'
             : 'border-[#cfe0d3] bg-[#f7fbf8] hover:border-[#247a50] hover:bg-[#edf7f0] dark:border-[#2c4438] dark:bg-[#12211b] dark:hover:border-[#68dba0] dark:hover:bg-[#193026]'
         }`}
       >
-        {roleLabel && (
-          <span className="text-[9.5px] font-semibold uppercase tracking-wide text-[#5a7064] dark:text-[#92b0a0]">
-            {roleLabel}
-          </span>
-        )}
+        <div className="flex items-center justify-between gap-1">
+          {roleLabel ? (
+            <span className="truncate text-[9.5px] font-semibold uppercase tracking-wide text-[#5a7064] dark:text-[#92b0a0]">
+              {roleLabel}
+            </span>
+          ) : (
+            <span />
+          )}
+          {isClickable && (
+            <ChevronRight className="h-3 w-3 shrink-0 text-[#5a7064] opacity-70 transition-transform group-hover:translate-x-0.5 group-hover:text-[#1f7046] dark:text-[#92b0a0] dark:group-hover:text-[#78e0aa]" />
+          )}
+        </div>
         <span className="truncate text-xs font-semibold text-[#17231d] dark:text-[#f2f8f4]">
           {node.name}
         </span>
         <span className="truncate text-[10.5px] text-[#55695e] dark:text-[#9cb7a8]">
           {node.subtitle}
         </span>
+        {node.stage && !node.deceased && (
+          <span
+            className={`mt-1 inline-flex w-fit rounded border px-1.5 py-0.5 text-[9px] font-semibold ${stageTone}`}
+          >
+            {node.stage}
+          </span>
+        )}
       </button>
     );
   };
 
   const isFollowingThis = followingCitizenId === citizen.id;
   const diaryEntries = citizen.diary || [];
+  const aiDiaryEntries = diaryEntries.filter((d) => d.aiGenerated);
+  const todayAiDiary = aiDiaryEntries.find((d) => d.day === world.day) || null;
   const activityHistory = citizen.activityHistory || [];
   const milestones = citizen.milestones || [];
+  const traits = citizen.traits || { extraversion: 55, optimism: 60, ambition: 50 };
+  const isYoungChild = citizen.age <= 4;
   const filteredDiary =
     diaryFilter === 'all'
       ? diaryEntries
@@ -620,59 +1007,247 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
         )}
       </div>
 
-      {/* Citizen 4-Tab Switcher ('Hồ sơ' | 'Tiểu sử' | 'Gia đình' | 'Nhật ký') */}
-      <div className="grid grid-cols-4 gap-1 rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-1 dark:border-[#2c4338] dark:bg-[#14231d]">
+      {/* Citizen 5-Tab Switcher ('Hồ sơ' | 'Mối quan hệ' | 'Tiểu sử' | 'Cây gia đình' | 'Nhật ký') */}
+      <div className="flex items-center justify-between gap-0.5 overflow-x-auto rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-1 dark:border-[#2c4338] dark:bg-[#14231d]">
         <button
           type="button"
           onClick={() => setSubTab('profile')}
-          className={`inline-flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11.5px] font-semibold transition-colors ${
+          className={`inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-[10.5px] font-semibold transition-colors ${
             subTab === 'profile'
               ? 'bg-[#247a50] text-white'
               : 'text-[#42554a] hover:bg-[#eef3ee] dark:text-[#b8cfc2] dark:hover:bg-[#1c2f27]'
           }`}
         >
-          <UserIcon className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">Hồ sơ</span>
+          <UserIcon className="h-3 w-3 shrink-0" />
+          <span>Hồ sơ</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('relationships')}
+          className={`inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-[10.5px] font-semibold transition-colors ${
+            subTab === 'relationships'
+              ? 'bg-[#247a50] text-white'
+              : 'text-[#42554a] hover:bg-[#eef3ee] dark:text-[#b8cfc2] dark:hover:bg-[#1c2f27]'
+          }`}
+        >
+          <Network className="h-3 w-3 shrink-0" />
+          <span>Mối quan hệ</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab('biography')}
-          className={`inline-flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11.5px] font-semibold transition-colors ${
+          className={`inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-[10.5px] font-semibold transition-colors ${
             subTab === 'biography'
               ? 'bg-[#247a50] text-white'
               : 'text-[#42554a] hover:bg-[#eef3ee] dark:text-[#b8cfc2] dark:hover:bg-[#1c2f27]'
           }`}
         >
-          <ScrollText className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">Tiểu sử</span>
+          <ScrollText className="h-3 w-3 shrink-0" />
+          <span>Tiểu sử</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab('family')}
-          className={`inline-flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11.5px] font-semibold transition-colors ${
+          className={`inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-[10.5px] font-semibold transition-colors ${
             subTab === 'family'
               ? 'bg-[#247a50] text-white'
               : 'text-[#42554a] hover:bg-[#eef3ee] dark:text-[#b8cfc2] dark:hover:bg-[#1c2f27]'
           }`}
         >
-          <GitBranch className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">Gia đình</span>
+          <GitBranch className="h-3 w-3 shrink-0" />
+          <span>Cây gia đình</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab('diary')}
-          className={`inline-flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11.5px] font-semibold transition-colors ${
+          className={`inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-[10.5px] font-semibold transition-colors ${
             subTab === 'diary'
               ? 'bg-[#247a50] text-white'
               : 'text-[#42554a] hover:bg-[#eef3ee] dark:text-[#b8cfc2] dark:hover:bg-[#1c2f27]'
           }`}
         >
-          <BookOpen className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">Nhật ký</span>
+          <BookOpen className="h-3 w-3 shrink-0" />
+          <span>Nhật ký</span>
         </button>
       </div>
 
-      {subTab === 'biography' ? (
+      {subTab === 'relationships' ? (
+        (() => {
+          const friendships = citizen.friendshipList || [];
+          const totalInteractions = friendships.reduce(
+            (sum, f) => sum + (f.interactions || 0),
+            0
+          );
+          const closestConnection = friendships[0] || null;
+          return (
+            <div className="space-y-3">
+              {/* Relationship Summary Header */}
+              <section className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-4 dark:border-[#2c4338] dark:bg-[#16241f]">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <h3 className="truncate font-display text-base font-semibold text-[#17231d] dark:text-[#f2f8f4]">
+                      Mối quan hệ của {citizen.name}
+                    </h3>
+                    <EmotionIconBadge emotion={citizen.emotion} size="sm" />
+                  </div>
+                  <span className="shrink-0 font-mono-tabular text-[11px] font-semibold text-[#217047] dark:text-[#78e0aa]">
+                    {friendships.length} kết nối · {totalInteractions} lần
+                  </span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#3c5145] dark:text-[#c2d9cc]">
+                  {closestConnection ? (
+                    <>
+                      Gắn kết thường xuyên nhất với{' '}
+                      <button
+                        type="button"
+                        onClick={() => jumpToCitizen(closestConnection.citizenId)}
+                        className="font-semibold text-[#1f6e45] hover:underline dark:text-[#78e0aa]"
+                      >
+                        {closestConnection.citizenName}
+                      </button>{' '}
+                      ({closestConnection.relationTag},{' '}
+                      <span className="font-mono-tabular font-semibold">
+                        {closestConnection.interactions}
+                      </span>{' '}
+                      lần tương tác). Kéo các nút hoặc bấm vào cư dân trong sơ đồ bên dưới để khám phá mạng lưới cộng đồng.
+                    </>
+                  ) : (
+                    <>
+                      {citizen.name} đang bắt đầu kết bạn và mở rộng các mối quan hệ trong thung lũng.
+                    </>
+                  )}
+                </p>
+              </section>
+
+              {/* Interactive D3 Community Relationship Network Graph */}
+              <RelationshipNetworkGraph
+                world={world}
+                selectedCitizen={citizen}
+                onSelectCitizen={jumpToCitizen}
+                onWorldMutated={onWorldMutated}
+                onInspectPartner={setTimelinePartnerId}
+              />
+
+              {/* D3 Interaction History Timeline between Two Citizens */}
+              <InteractionTimelineChart
+                world={world}
+                citizen={citizen}
+                pairedCitizenId={timelinePartnerId}
+                onSelectPairedCitizen={setTimelinePartnerId}
+                onJumpToCitizen={jumpToCitizen}
+                onWorldMutated={onWorldMutated}
+              />
+
+              {/* Ranked Frequent Interactions List (friendshipList) */}
+              <section className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-4 dark:border-[#2c4338] dark:bg-[#16241f]">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#17231d] dark:text-[#f2f8f4]">
+                    <Users className="h-3.5 w-3.5 text-[#24754b] dark:text-[#72dfa6]" />
+                    <span>Tương tác thường xuyên nhất</span>
+                  </div>
+                  <span className="text-[10.5px] text-[#586d62] dark:text-[#9ab4a6]">
+                    Xếp theo tần suất & thân thiết
+                  </span>
+                </div>
+
+                {friendships.length > 0 ? (
+                  <div className="space-y-2">
+                    {friendships.map((entry, idx) => {
+                      const target = world.citizens.find((c) => c.id === entry.citizenId);
+                      const tagTone =
+                        RELATION_TAG_TONE[entry.relationTag] ||
+                        RELATION_TAG_TONE['Quen biết'];
+                      const affinityVal = Math.round(entry.affinity);
+                      const barPct = Math.max(
+                        6,
+                        Math.min(100, Math.round(((affinityVal + 100) / 200) * 100))
+                      );
+                      const isPositive = affinityVal >= 0;
+
+                      return (
+                        <button
+                          key={entry.citizenId}
+                          type="button"
+                          disabled={!target}
+                          onClick={() => target && jumpToCitizen(target.id)}
+                          className={`group w-full rounded-lg border p-2.5 text-left transition-colors ${
+                            target
+                              ? 'border-[#e0e9e1] bg-[#fafcfa] hover:border-[#247a50] hover:bg-[#eff8f3] dark:border-[#263b31] dark:bg-[#121f1a] dark:hover:border-[#68dba0] dark:hover:bg-[#182d23]'
+                              : 'cursor-default border-[#e6e6e2] bg-[#f7f7f4] opacity-75 dark:border-[#2b3430] dark:bg-[#141c19]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="font-mono-tabular text-[10px] font-semibold text-[#667a6f] dark:text-[#8ea99b]">
+                                #{idx + 1}
+                              </span>
+                              <span className="truncate text-xs font-semibold text-[#17231d] dark:text-[#f2f8f4]">
+                                {target ? target.name : entry.citizenName}
+                              </span>
+                              {target && <EmotionIconBadge emotion={target.emotion} size="sm" />}
+                              <span
+                                className={`shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-semibold ${tagTone}`}
+                              >
+                                {entry.relationTag}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <span className="font-mono-tabular text-[11px] font-semibold text-[#1e6a44] dark:text-[#78e0aa]">
+                                {entry.interactions} lần
+                              </span>
+                              {target && (
+                                <ChevronRight className="h-3.5 w-3.5 text-[#647a6e] opacity-70 transition-transform group-hover:translate-x-0.5 group-hover:text-[#1f7046] dark:text-[#92b0a0] dark:group-hover:text-[#78e0aa]" />
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px] text-[#55695e] dark:text-[#9cb7a8]">
+                            <span className="truncate">
+                              {target ? `${target.age}t · ${target.job}` : 'Không còn trong làng'}
+                            </span>
+                            <span className="shrink-0 font-mono-tabular">
+                              Gần nhất: N{entry.lastInteractionDay}
+                            </span>
+                          </div>
+
+                          <div className="mt-1.5 flex items-center gap-2">
+                            <span className="text-[10px] text-[#5c7065] dark:text-[#96b1a3]">
+                              Thân thiết
+                            </span>
+                            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#e3eae2] dark:bg-[#23382e]">
+                              <div
+                                className={`h-full rounded-full ${
+                                  isPositive
+                                    ? 'bg-[#247a50] dark:bg-[#6ad9a0]'
+                                    : 'bg-[#c75238] dark:bg-[#f0937e]'
+                                }`}
+                                style={{ width: `${barPct}%` }}
+                              />
+                            </div>
+                            <span
+                              className={`font-mono-tabular w-9 text-right text-[10.5px] font-semibold ${
+                                isPositive
+                                  ? 'text-[#1e6a44] dark:text-[#78e0aa]'
+                                  : 'text-[#a84434] dark:text-[#f09a8b]'
+                              }`}
+                            >
+                              {affinityVal > 0 ? `+${affinityVal}` : affinityVal}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="rounded-lg border border-dashed border-[#cfd9cf] p-3 text-center text-xs text-[#5c7065] dark:border-[#2c4338] dark:text-[#98b2a4]">
+                    Chưa có tương tác thường xuyên nào được ghi nhận. Khi {citizen.name} trò chuyện, làm việc chung hay tham gia lễ hội cùng mọi người, danh sách sẽ tự cập nhật.
+                  </p>
+                )}
+              </section>
+            </div>
+          );
+        })()
+      ) : subTab === 'biography' ? (
         <div className="space-y-3">
           {/* Life Biography Header & Summary */}
           <section className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-4 dark:border-[#2c4338] dark:bg-[#16241f]">
@@ -832,6 +1407,75 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
               </div>
             )}
 
+            {/* AI Daily 1-Sentence Personal Reflection (Gemini API) */}
+            <div className="mt-3 rounded-xl border border-[#c6ded2] bg-[#f2faf5] p-3 dark:border-[#2a4f3d] dark:bg-[#10241b]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[#1b633e] dark:text-[#78e0aa]">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                  <span>Ghi chép ngắn mỗi ngày (AI Gemini)</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={aiDiaryLoading}
+                  onClick={handleGenerateDailyDiary}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#b8d8c7] bg-[#ffffff] px-2 py-1 text-[10.5px] font-semibold text-[#1d6640] transition-colors hover:bg-[#e8f5ee] disabled:opacity-60 dark:border-[#2f5a45] dark:bg-[#152e22] dark:text-[#86e3b3] dark:hover:bg-[#1c3c2d]"
+                >
+                  {aiDiaryLoading ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" />
+                  )}
+                  <span>{todayAiDiary ? 'Viết lại' : 'Ghi hôm nay'}</span>
+                </button>
+              </div>
+
+              {aiDiaryLoading ? (
+                <div className="mt-2 flex items-center gap-2 text-[11.5px] text-[#3f5c4d] dark:text-[#b2d1c1]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#247a50] dark:text-[#78e0aa]" />
+                  <span>{citizen.name} đang suy ngẫm về những sự kiện trong ngày {world.day}...</span>
+                </div>
+              ) : aiDiaryError ? (
+                <div className="mt-2 rounded-lg border border-[#e8c6c2] bg-[#fdf3f2] px-2.5 py-2 text-[11px] leading-snug text-[#9e3f38] dark:border-[#592c29] dark:bg-[#2a1514] dark:text-[#f29b94]">
+                  {aiDiaryError}
+                </div>
+              ) : aiDiaryEntries.length > 0 ? (
+                <div className="mt-2 space-y-2">
+                  {aiDiaryEntries.slice(0, 4).map((entry) => {
+                    const meta = DIARY_CATEGORY_META[entry.category] || DIARY_CATEGORY_META.daily;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="rounded-lg border border-[#d6e6dc] bg-[#ffffff] px-2.5 py-2 dark:border-[#244234] dark:bg-[#14261e]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[11px] font-semibold text-[#17231d] dark:text-[#f0f7f3]">
+                            {entry.title}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span
+                              className={`rounded border px-1 py-0.5 text-[9.5px] font-semibold ${meta.tone}`}
+                            >
+                              {meta.label}
+                            </span>
+                            <span className="font-mono-tabular text-[10px] text-[#55695e] dark:text-[#98b2a4]">
+                              N{entry.day} · {entry.season}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="mt-1 text-[11.5px] italic leading-relaxed text-[#294034] dark:text-[#cde3d7]">
+                          “{entry.body}”
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] leading-relaxed text-[#4b6457] dark:text-[#a7c2b4]">
+                  Chưa có dòng ghi chép ngắn nào cho ngày {world.day}. Bấm “Ghi hôm nay” để {citizen.name} tự đúc kết cảm xúc trong ngày.
+                </p>
+              )}
+            </div>
+
             {/* Mode Switcher: Activity Willpower Timeline vs First-Person Narrative Diary */}
             <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-lg border border-[#dce5db] bg-[#f5f8f5] p-1 dark:border-[#283e33] dark:bg-[#101c17]">
               <button
@@ -967,11 +1611,19 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
                     className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-3.5 dark:border-[#2c4338] dark:bg-[#16241f]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.tone}`}
-                      >
-                        {meta.label}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.tone}`}
+                        >
+                          {meta.label}
+                        </span>
+                        {entry.aiGenerated && (
+                          <span className="inline-flex items-center gap-0.5 rounded border border-[#b8d8c7] bg-[#edf8f2] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#1b633e] dark:border-[#2b523e] dark:bg-[#12291f] dark:text-[#7ce0ab]">
+                            <Sparkles className="h-2.5 w-2.5" />
+                            AI tự viết
+                          </span>
+                        )}
+                      </div>
                       <span className="font-mono-tabular text-[10.5px] text-[#5c7065] dark:text-[#98b2a4]">
                         Ngày {entry.day} · Mùa {entry.season}
                       </span>
@@ -994,44 +1646,58 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
         </div>
       ) : subTab === 'family' ? (
         <div className="space-y-4">
-          {/* Family Overview Header */}
+          {/* Family Tree Overview Header */}
           <section className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-4 dark:border-[#2c4338] dark:bg-[#16241f]">
             <div className="flex items-baseline justify-between gap-2">
               <h3 className="font-display text-base font-semibold text-[#17231d] dark:text-[#f2f8f4]">
-                Gia phả của {citizen.name}
+                Cây gia đình của {citizen.name}
               </h3>
               <span className="text-[11px] text-[#55695e] dark:text-[#a2bcad]">
                 {homeName}
               </span>
             </div>
+            <p className="mt-1 text-[11px] text-[#55695e] dark:text-[#9cb7a8]">
+              Nhấp vào bất kỳ thành viên đang sống nào trong cây để xem hồ sơ chi tiết và theo dõi trong 3D.
+            </p>
 
-            <div className="mt-3 grid grid-cols-3 gap-2 border-t border-[#e8efe8] pt-2.5 text-center dark:border-[#24382e]">
+            <div className="mt-3 grid grid-cols-4 gap-2 border-t border-[#e8efe8] pt-2.5 text-center dark:border-[#24382e]">
               <div>
                 <div className="font-mono-tabular text-base font-semibold text-[#17231d] dark:text-[#f2f8f4]">
                   {generationsPresent}
                 </div>
-                <div className="text-[10.5px] text-[#55695e] dark:text-[#9cb7a8]">Thế hệ</div>
+                <div className="text-[10px] text-[#55695e] dark:text-[#9cb7a8]">Thế hệ</div>
+              </div>
+              <div>
+                <div className="font-mono-tabular text-base font-semibold text-[#17231d] dark:text-[#f2f8f4]">
+                  {siblingNodes.length}
+                </div>
+                <div className="text-[10px] text-[#55695e] dark:text-[#9cb7a8]">Anh chị em</div>
               </div>
               <div>
                 <div className="font-mono-tabular text-base font-semibold text-[#17231d] dark:text-[#f2f8f4]">
                   {totalDescendants}
                 </div>
-                <div className="text-[10.5px] text-[#55695e] dark:text-[#9cb7a8]">Con cháu</div>
+                <div className="text-[10px] text-[#55695e] dark:text-[#9cb7a8]">Con cháu</div>
               </div>
               <div>
                 <div className="font-mono-tabular text-base font-semibold text-[#17231d] dark:text-[#f2f8f4]">
                   {marriageHistory.length}
                 </div>
-                <div className="text-[10.5px] text-[#55695e] dark:text-[#9cb7a8]">Hôn nhân</div>
+                <div className="text-[10px] text-[#55695e] dark:text-[#9cb7a8]">Hôn nhân</div>
               </div>
             </div>
           </section>
 
           {/* Visual Multi-Generational Pedigree Tree */}
           <section className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-4 dark:border-[#2c4338] dark:bg-[#16241f]">
-            <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-[#17231d] dark:text-[#f2f8f4]">
-              <Users className="h-3.5 w-3.5 text-[#247a50] dark:text-[#72dfa6]" />
-              <span>Cây Gia Phả Các Thế Hệ</span>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#17231d] dark:text-[#f2f8f4]">
+                <Users className="h-3.5 w-3.5 text-[#247a50] dark:text-[#72dfa6]" />
+                <span>Sơ Đồ Cây Gia Đình</span>
+              </div>
+              <span className="font-mono-tabular text-[10.5px] text-[#55695e] dark:text-[#9cb7a8]">
+                Sinh: {formatBirthDayLabel(citizen.birthDay)}
+              </span>
             </div>
 
             <div className="space-y-3">
@@ -1039,26 +1705,26 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
               {grandparentNodes.length > 0 && (
                 <div>
                   <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#667a6f] dark:text-[#94b0a1]">
-                    Đời Ông Bà
+                    Đời Ông Bà ({grandparentNodes.length})
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     {grandparentNodes.map((gp) => renderPersonCard(gp, 'Ông / Bà'))}
                   </div>
-                  <div className="mx-auto my-1 h-3 w-px bg-[#b8ccbd] dark:bg-[#355445]" />
+                  <div className="mx-auto my-1 h-3.5 w-px bg-[#b8ccbd] dark:bg-[#355445]" />
                 </div>
               )}
 
               {/* Tier 2: Parents */}
               <div>
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#667a6f] dark:text-[#94b0a1]">
-                  Đời Cha Mẹ
+                  Đời Cha Mẹ ({parentNodes.length})
                 </div>
                 {parentNodes.length > 0 ? (
                   <>
                     <div className="grid grid-cols-2 gap-2">
                       {parentNodes.map((p) => renderPersonCard(p, 'Cha / Mẹ'))}
                     </div>
-                    <div className="mx-auto my-1 h-3 w-px bg-[#b8ccbd] dark:bg-[#355445]" />
+                    <div className="mx-auto my-1 h-3.5 w-px bg-[#b8ccbd] dark:bg-[#355445]" />
                   </>
                 ) : (
                   <div className="rounded-lg border border-dashed border-[#d5dfd6] px-3 py-2 text-[11px] text-[#667a6f] dark:border-[#2b4237] dark:text-[#94b0a1]">
@@ -1067,7 +1733,7 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
                 )}
               </div>
 
-              {/* Tier 3: Current Citizen + Spouse/Partner */}
+              {/* Tier 3: Current Citizen + Spouse/Partner + Siblings */}
               <div>
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#247a50] dark:text-[#78e0aa]">
                   Thế Hệ Hiện Tại
@@ -1083,6 +1749,11 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
                     <span className="truncate text-[10.5px] text-[#3f594b] dark:text-[#b8d4c5]">
                       {citizen.age}t · {citizen.job}
                     </span>
+                    <span
+                      className={`mt-1 inline-flex w-fit rounded border px-1.5 py-0.5 text-[9px] font-semibold ${STAGE_BADGE_TONE[citizen.stage]}`}
+                    >
+                      {citizen.stage}
+                    </span>
                   </div>
 
                   {partner && (
@@ -1095,8 +1766,11 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
                           id: partner.id,
                           name: partner.name,
                           subtitle: `${partner.age}t · ${citizen.relationshipStatus}`,
+                          stage: partner.stage,
+                          birthDay: partner.birthDay,
                           deceased: false,
                           parentIds: partner.parentIds || [],
+                          siblingIds: partner.siblingIds || [],
                           childrenIds: partner.childrenIds || [],
                         },
                         citizen.relationshipStatus === 'Đã kết hôn' ? 'Bạn đời' : 'Người yêu'
@@ -1106,16 +1780,20 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
                 </div>
 
                 {/* Siblings */}
-                {siblingNodes.length > 0 && (
-                  <div className="mt-2">
-                    <div className="mb-1 text-[10px] font-medium text-[#667a6f] dark:text-[#94b0a1]">
-                      Anh chị em ruột:
-                    </div>
+                <div className="mt-2.5 border-l-2 border-[#c6d9ca] pl-2.5 dark:border-[#2e4b3d]">
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#667a6f] dark:text-[#94b0a1]">
+                    Anh Chị Em Ruột ({siblingNodes.length})
+                  </div>
+                  {siblingNodes.length > 0 ? (
                     <div className="grid grid-cols-2 gap-1.5">
                       {siblingNodes.map((sib) => renderPersonCard(sib, 'Anh / Chị / Em'))}
                     </div>
-                  </div>
-                )}
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-[#d5dfd6] px-2.5 py-1.5 text-[11px] text-[#667a6f] dark:border-[#2b4237] dark:text-[#94b0a1]">
+                      Chưa có anh chị em ruột được ghi nhận.
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Tier 4 & 5: Children & Grandchildren */}
@@ -1252,6 +1930,16 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
             <p className="mt-1 text-xs text-[#465a4f] dark:text-[#b6cdc0]">
               Nghề nghiệp: <span className="font-medium text-[#17231d] dark:text-[#edf6f1]">{citizen.job}</span> · {citizen.personality}
             </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#55695e] dark:text-[#9cb7a8]">
+              <span className="inline-flex items-center gap-1 font-mono-tabular">
+                <Calendar className="h-3 w-3 text-[#247a50] dark:text-[#78e0aa]" />
+                Ngày sinh: {formatBirthDayLabel(citizen.birthDay)}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-tabular">
+                Còn {daysToNextBirthday} ngày tới tuổi {citizen.age + 1}
+              </span>
+            </div>
 
             {citizen.emotion && (
               <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-[#e3eae2] bg-[#f8fbf8] px-2.5 py-2 text-[11.5px] dark:border-[#253a30] dark:bg-[#12201a]">
@@ -1374,6 +2062,176 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
             </div>
           </section>
 
+          {/* Individual Skills Radar & Direct Specialization / Training Controls */}
+          <CitizenSkillsChart
+            world={world}
+            citizen={citizen}
+            onWorldMutated={onWorldMutated}
+            onFocusCitizen={onFocusCitizen}
+          />
+
+          {/* Independent AI Reasoning (Gemini API) */}
+          <section className="rounded-xl border border-[#c8dfd2] bg-[#f5fbf7] p-4 dark:border-[#2a4d3c] dark:bg-[#11221b]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1b633e] dark:text-[#7ce0ab]">
+                <Brain className="h-3.5 w-3.5 shrink-0" />
+                <span>Tư duy độc lập (AI Gemini)</span>
+              </div>
+              <button
+                type="button"
+                disabled={aiThinking}
+                onClick={handleTriggerAIThink}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#247a50] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#1c6340] disabled:opacity-60"
+              >
+                {aiThinking ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3 w-3" />
+                )}
+                <span>{aiThinking ? 'Đang suy nghĩ...' : 'Tự suy luận ngay'}</span>
+              </button>
+            </div>
+
+            {aiThinkError ? (
+              <div className="mt-2 rounded-lg border border-[#e8c6c2] bg-[#fdf3f2] px-2.5 py-2 text-[11px] leading-snug text-[#9e3f38] dark:border-[#592c29] dark:bg-[#2a1514] dark:text-[#f29b94]">
+                {aiThinkError}
+              </div>
+            ) : citizen.aiLastThought ? (
+              <div className="mt-2 rounded-lg border border-[#d6e6dc] bg-[#ffffff] px-3 py-2 text-xs dark:border-[#244234] dark:bg-[#152820]">
+                <p className="italic leading-relaxed text-[#1d3428] dark:text-[#d5ebe0]">
+                  “{citizen.aiLastThought}”
+                </p>
+                {citizen.aiLastThoughtAt && (
+                  <div className="mt-1 font-mono-tabular text-[10px] text-[#55695e] dark:text-[#98b2a4]">
+                    Tự suy luận lúc {citizen.aiLastThoughtAt} · Đã cập nhật hoạt động & dự định theo ý chí riêng
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="mt-2 text-[11.5px] leading-relaxed text-[#3b5748] dark:text-[#b4cfc0]">
+                Cư dân này tự suy luận định kỳ bằng Gemini dựa trên tính cách, cảm xúc và ký ức sống. Bấm “Tự suy luận ngay” để quan sát suy nghĩ tức thời của {citizen.name}.
+              </p>
+            )}
+          </section>
+
+          {/* Personality Traits Spectrum (Extraversion / Optimism / Ambition) */}
+          <section className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-4 dark:border-[#2c4338] dark:bg-[#16241f]">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#17231d] dark:text-[#f2f8f4]">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#24754b] dark:text-[#72dfa6]" />
+                <span>Chỉ số Tính cách</span>
+              </div>
+              <span className="text-[10.5px] text-[#586d62] dark:text-[#9ab4a6]">
+                Định hình hành vi & bầu cử
+              </span>
+            </div>
+
+            <div className="space-y-3">
+              {TRAIT_AXES_META.map((axis) => {
+                const val = Math.max(0, Math.min(100, Math.round(traits[axis.key] ?? 50)));
+                const tendency =
+                  val >= 62
+                    ? axis.highLabel
+                    : val <= 38
+                      ? axis.lowLabel
+                      : 'Cân bằng';
+                return (
+                  <div key={axis.key} className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span
+                        className={
+                          val <= 38
+                            ? 'font-semibold text-[#1d633e] dark:text-[#7ce0ab]'
+                            : 'text-[#55695e] dark:text-[#9cb7a8]'
+                        }
+                      >
+                        {axis.lowLabel}
+                      </span>
+                      <span className="font-mono-tabular text-[10.5px] font-semibold text-[#17231d] dark:text-[#eef6f1]">
+                        {tendency} ({val})
+                      </span>
+                      <span
+                        className={
+                          val >= 62
+                            ? 'font-semibold text-[#1d633e] dark:text-[#7ce0ab]'
+                            : 'text-[#55695e] dark:text-[#9cb7a8]'
+                        }
+                      >
+                        {axis.highLabel}
+                      </span>
+                    </div>
+                    <div className="relative h-2 w-full rounded-full bg-[#e6ede5] dark:bg-[#23382e]">
+                      <div
+                        aria-hidden="true"
+                        className="absolute top-0 bottom-0 left-1/2 w-px bg-[#b8cabd] dark:bg-[#3a594a]"
+                      />
+                      <div
+                        className="absolute top-0 bottom-0 rounded-full bg-[#247a50] dark:bg-[#6ad9a0]"
+                        style={{
+                          left: val >= 50 ? '50%' : `${val}%`,
+                          width: `${Math.abs(val - 50)}%`,
+                        }}
+                      />
+                      <div
+                        className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#ffffff] bg-[#1e6a44] shadow-xs dark:border-[#16241f] dark:bg-[#7ce0ab]"
+                        style={{ left: `${val}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {citizen.flaws && (
+              <div className="mt-4 border-t border-[#e5ebe4] pt-3.5 dark:border-[#263b31]">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-semibold text-[#17231d] dark:text-[#f2f8f4]">
+                    Bản chất & Mặt tối tự nhiên
+                  </span>
+                  <span className="text-[10.5px] text-[#586d62] dark:text-[#9ab4a6]">
+                    Thang 0–100
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2">
+                  {HUMAN_FLAW_META.map((item) => {
+                    const score = Math.max(0, Math.min(100, Math.round(citizen.flaws?.[item.key] ?? 0)));
+                    const isNotable = score >= 60;
+                    return (
+                      <div key={item.key} className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span
+                            className={
+                              isNotable
+                                ? 'font-semibold text-[#9a2e22] dark:text-[#ff9c8f]'
+                                : 'text-[#4e6358] dark:text-[#a8c2b4]'
+                            }
+                          >
+                            {item.label}
+                          </span>
+                          <span className="font-mono-tabular text-[10.5px] font-semibold text-[#17231d] dark:text-[#eef6f1]">
+                            {score}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e6ede5] dark:bg-[#22362c]">
+                          <div
+                            className={`h-full rounded-full ${
+                              score >= 70
+                                ? 'bg-[#c9382b] dark:bg-[#f26d5b]'
+                                : score >= 50
+                                  ? 'bg-[#c7821b] dark:bg-[#ebb34b]'
+                                  : 'bg-[#7d998a] dark:bg-[#4e7361]'
+                            }`}
+                            style={{ width: `${score}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* Everyday Human Life: Home, Economy, Pet, Dreams, Belief & Origin */}
           <section className="rounded-xl border border-[#d6dfd5] bg-[#ffffff] p-4 dark:border-[#2c4338] dark:bg-[#16241f]">
             <h4 className="mb-2.5 text-xs font-semibold text-[#17231d] dark:text-[#f2f8f4]">
@@ -1392,12 +2250,20 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
                 <Coins className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#b87b16] dark:text-[#f2c464]" />
                 <div>
                   <span className="font-semibold text-[#4e6257] dark:text-[#a2bcad]">Tài chính: </span>
-                  <span className="font-mono-tabular font-semibold text-[#17231d] dark:text-[#f2f8f4]">
-                    {wealth} Đồng Nắng
-                  </span>
-                  <span className="ml-1.5 text-[11px] text-[#55695e] dark:text-[#a2bcad]">
-                    · {economicTier}
-                  </span>
+                  {isYoungChild ? (
+                    <span className="text-[#17231d] dark:text-[#edf6f1]">
+                      Được cha mẹ chăm sóc (chưa tự kiếm sống)
+                    </span>
+                  ) : (
+                    <>
+                      <span className="font-mono-tabular font-semibold text-[#17231d] dark:text-[#f2f8f4]">
+                        {wealth} Đồng Nắng
+                      </span>
+                      <span className="ml-1.5 text-[11px] text-[#55695e] dark:text-[#a2bcad]">
+                        · {economicTier}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -1409,7 +2275,9 @@ export const CitizenTab: React.FC<CitizenTabProps> = ({
                     <span className="text-[#17231d] dark:text-[#edf6f1]">
                       {citizen.pet
                         ? `${citizen.pet.type} ${citizen.pet.name} (đang đi dạo cùng chủ trong 3D)`
-                        : 'Chưa nuôi thú cưng riêng (thích ngắm cừu & gà ở đồng cỏ)'}
+                        : citizen.age <= 5
+                          ? 'Đang lớn lên trong vòng tay cha mẹ tại tổ ấm'
+                          : 'Chưa nuôi thú cưng riêng (thích ngắm cừu & gà ở đồng cỏ)'}
                     </span>
                   </div>
                   {citizen.pet && (

@@ -20,6 +20,8 @@ import {
   animatePhotoToVideo,
   exploreRealEcoPlaces,
   formatGeminiError,
+  generateCitizenAutonomousThought,
+  generateCitizenDailyDiary,
   generateCitizenWhisperReply,
   generateValleyArtwork,
   generateValleyMusic,
@@ -246,6 +248,109 @@ async function startServer() {
       });
 
       res.json({ reply });
+    } catch (error) {
+      const formatted = formatGeminiError(error);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/citizen-think', async (req, res) => {
+    try {
+      const b = req.body ?? {};
+      if (typeof b.citizenName !== 'string' || !b.citizenName.trim()) {
+        return res.status(400).json({ error: 'Thiếu thông tin cư dân để suy luận.' });
+      }
+      const clamp100 = (v: unknown, fb = 50) =>
+        Math.max(0, Math.min(100, Number.isFinite(Number(v)) ? Math.round(Number(v)) : fb));
+
+      const data = await generateCitizenAutonomousThought({
+        citizenName: b.citizenName.trim().slice(0, 60),
+        age: Number.isFinite(Number(b.age)) ? Math.round(Number(b.age)) : 25,
+        stage: String(b.stage || 'Trưởng thành').slice(0, 30),
+        job: String(b.job || 'Nông dân').slice(0, 50),
+        civicOfficeTitle: b.civicOfficeTitle ? String(b.civicOfficeTitle).slice(0, 60) : null,
+        personality: String(b.personality || 'Ấm áp').slice(0, 80),
+        traits: {
+          extraversion: clamp100(b.traits?.extraversion, 55),
+          optimism: clamp100(b.traits?.optimism, 60),
+          ambition: clamp100(b.traits?.ambition, 50),
+        },
+        emotion: {
+          label: String(b.emotion?.label || 'Bình yên').slice(0, 30),
+          intensity: clamp100(b.emotion?.intensity, 72),
+          cause: String(b.emotion?.cause || 'Nhịp sống thường nhật').slice(0, 180),
+        },
+        weather: String(b.weather || 'sunny').slice(0, 20),
+        season: String(b.season || 'Xuân').slice(0, 20),
+        day: Number.isFinite(Number(b.day)) ? Math.max(1, Math.round(Number(b.day))) : 1,
+        timeLabel: String(b.timeLabel || '08:00').slice(0, 20),
+        homeName: String(b.homeName || 'Tổ ấm thung lũng').slice(0, 80),
+        wealth: Number.isFinite(Number(b.wealth)) ? Math.round(Number(b.wealth)) : 50,
+        economicTier: String(b.economicTier || 'Đủ đầy').slice(0, 30),
+        relationshipStatus: String(b.relationshipStatus || 'Độc thân').slice(0, 30),
+        partnerName: b.partnerName ? String(b.partnerName).slice(0, 60) : null,
+        petSummary: b.petSummary ? String(b.petSummary).slice(0, 80) : null,
+        currentActivity: String(b.currentActivity || 'Sinh hoạt trong thung lũng').slice(0, 120),
+        recentActivities: Array.isArray(b.recentActivities)
+          ? b.recentActivities.slice(0, 5).map((x: unknown) => String(x).slice(0, 120))
+          : [],
+        recentMilestones: Array.isArray(b.recentMilestones)
+          ? b.recentMilestones.slice(0, 5).map((x: unknown) => String(x).slice(0, 140))
+          : [],
+        activeLaws: Array.isArray(b.activeLaws)
+          ? b.activeLaws.slice(0, 4).map((x: unknown) => String(x).slice(0, 100))
+          : [],
+        electionTitle: b.electionTitle ? String(b.electionTitle).slice(0, 120) : null,
+      });
+
+      res.json(data);
+    } catch (error) {
+      const formatted = formatGeminiError(error);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/ai/citizen-diary', async (req, res) => {
+    try {
+      const b = req.body ?? {};
+      if (typeof b.citizenName !== 'string' || !b.citizenName.trim()) {
+        return res.status(400).json({ error: 'Thiếu thông tin cư dân để viết nhật ký.' });
+      }
+      const clamp100 = (v: unknown, fb = 50) =>
+        Math.max(0, Math.min(100, Number.isFinite(Number(v)) ? Math.round(Number(v)) : fb));
+
+      const data = await generateCitizenDailyDiary({
+        citizenName: b.citizenName.trim().slice(0, 60),
+        age: Number.isFinite(Number(b.age)) ? Math.round(Number(b.age)) : 25,
+        job: String(b.job || 'Nông dân').slice(0, 50),
+        personality: String(b.personality || 'Ấm áp').slice(0, 80),
+        traits: {
+          extraversion: clamp100(b.traits?.extraversion, 55),
+          optimism: clamp100(b.traits?.optimism, 60),
+          ambition: clamp100(b.traits?.ambition, 50),
+        },
+        emotion: {
+          label: String(b.emotion?.label || 'Bình yên').slice(0, 30),
+          intensity: clamp100(b.emotion?.intensity, 72),
+          cause: String(b.emotion?.cause || 'Một ngày yên bình tại thung lũng').slice(0, 180),
+        },
+        day: Number.isFinite(Number(b.day)) ? Math.max(1, Math.round(Number(b.day))) : 1,
+        season: String(b.season || 'Xuân').slice(0, 20),
+        weather: String(b.weather || 'sunny').slice(0, 20),
+        dayActivities: Array.isArray(b.dayActivities)
+          ? b.dayActivities.slice(0, 6).map((x: unknown) => String(x).slice(0, 120))
+          : [],
+        milestones: Array.isArray(b.milestones)
+          ? b.milestones.slice(0, 6).map((x: unknown) => String(x).slice(0, 140))
+          : [],
+        recentMemories: Array.isArray(b.recentMemories)
+          ? b.recentMemories.slice(0, 5).map((x: unknown) => String(x).slice(0, 140))
+          : [],
+        partnerName: b.partnerName ? String(b.partnerName).slice(0, 60) : null,
+        petSummary: b.petSummary ? String(b.petSummary).slice(0, 80) : null,
+      });
+
+      res.json(data);
     } catch (error) {
       const formatted = formatGeminiError(error);
       res.status(formatted.status).json({ error: formatted.message });

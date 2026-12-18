@@ -6,7 +6,9 @@ import {
   CitizenBallot,
   CitizenEmotionState,
   CitizenEmotionType,
+  CitizenPersonalityTraits,
   CitizenPet,
+  CitizenSkills,
   CitizenValues,
   CivicAppointment,
   CivicNotification,
@@ -18,12 +20,20 @@ import {
   EconomicTier,
   ElectionSession,
   FamilyMarriageRecord,
+  FriendshipEntry,
+  FriendshipRelationTag,
+  HumanFlawKey,
+  HumanFlaws,
+  HumanNatureIncident,
+  HumanNatureIncidentCategory,
+  HumanNatureStats,
   Landmark,
   LifeMilestone,
   LifeStage,
   LogEntry,
   MilestoneCategory,
   SeasonFestival,
+  SkillDomain,
   SocialEvent,
   SocialEventKind,
   StatsSample,
@@ -420,11 +430,66 @@ const INITIAL_WISHES_BY_JOB: Record<string, string[]> = {
   ],
 };
 
+export const DAYS_PER_YEAR = 3;
+
 export function getLifeStage(age: number): LifeStage {
   if (age < 15) return 'Trẻ em';
   if (age < 26) return 'Thanh niên';
   if (age < 60) return 'Trưởng thành';
   return 'Cao tuổi';
+}
+
+export function computeAgeFromBirthDay(currentDay: number, birthDay: number): number {
+  return Math.max(0, Math.floor((currentDay - birthDay) / DAYS_PER_YEAR));
+}
+
+export function getDaysUntilNextBirthday(currentDay: number, birthDay: number): number {
+  const elapsed = Math.max(0, currentDay - birthDay);
+  const rem = elapsed % DAYS_PER_YEAR;
+  return rem === 0 ? DAYS_PER_YEAR : DAYS_PER_YEAR - rem;
+}
+
+export function syncFamilySiblingLinks(
+  citizens: Citizen[],
+  deceased: DeceasedAncestor[] = []
+): void {
+  const allMembers: Array<{ id: number; parentIds: number[]; siblingIds: number[] }> = [
+    ...citizens.map((c) => {
+      if (!Array.isArray(c.siblingIds)) c.siblingIds = [];
+      return c;
+    }),
+    ...deceased.map((a) => {
+      if (!Array.isArray(a.siblingIds)) a.siblingIds = [];
+      return { id: a.id, parentIds: a.parentIds || [], siblingIds: a.siblingIds };
+    }),
+  ];
+
+  // Link every pair sharing at least one parentId symmetrically
+  const byParent = new Map<number, number[]>();
+  for (const m of allMembers) {
+    for (const pid of m.parentIds || []) {
+      const list = byParent.get(pid);
+      if (list) {
+        if (!list.includes(m.id)) list.push(m.id);
+      } else {
+        byParent.set(pid, [m.id]);
+      }
+    }
+  }
+
+  const byId = new Map(allMembers.map((m) => [m.id, m]));
+  for (const children of byParent.values()) {
+    if (children.length < 2) continue;
+    for (const idA of children) {
+      const recA = byId.get(idA);
+      if (!recA) continue;
+      for (const idB of children) {
+        if (idA !== idB && !recA.siblingIds.includes(idB)) {
+          recA.siblingIds.push(idB);
+        }
+      }
+    }
+  }
 }
 
 export function formatClock(minuteOfDay: number): string {
@@ -540,7 +605,479 @@ function computeValueCompatibility(a: Citizen, b: Citizen): number {
   return Math.max(-1, Math.min(1, (26 - avgDiff) / 26));
 }
 
-function adjustAffinity(a: Citizen, b: Citizen, delta: number): number {
+export const SKILL_DOMAINS_META: Array<{
+  key: SkillDomain;
+  label: string;
+  shortLabel: string;
+  color: string;
+  darkColor: string;
+  desc: string;
+}> = [
+  {
+    key: 'agriculture',
+    label: 'Nông nghiệp',
+    shortLabel: 'Nông nghiệp',
+    color: '#247a50',
+    darkColor: '#6de0a3',
+    desc: 'Trồng trọt nhà kính, chăn nuôi, đánh bắt & bào chế thảo mộc',
+  },
+  {
+    key: 'construction',
+    label: 'Xây dựng',
+    shortLabel: 'Xây dựng',
+    color: '#b8761c',
+    darkColor: '#f0bc65',
+    desc: 'Chế tạo dụng cụ, đóng gỗ, sửa chữa nhà cửa & hạ tầng',
+  },
+  {
+    key: 'technology',
+    label: 'Công nghệ',
+    shortLabel: 'Công nghệ',
+    color: '#1f7a99',
+    darkColor: '#6ccceb',
+    desc: 'Viết code, dùng máy tính, điện thoại, năng lượng xanh & sáng chế',
+  },
+  {
+    key: 'art',
+    label: 'Nghệ thuật',
+    shortLabel: 'Nghệ thuật',
+    color: '#b84c65',
+    darkColor: '#f295ab',
+    desc: 'Ca hát dân ca, vẽ tranh, chạm khắc, ẩm thực & sáng tác',
+  },
+];
+
+export function inferSkillDomainFromActivity(activity: string): SkillDomain | null {
+  const s = (activity || '').toLowerCase();
+  if (
+    s.includes('code') ||
+    s.includes('lập trình') ||
+    s.includes('máy tính') ||
+    s.includes('điện thoại') ||
+    s.includes('tin học') ||
+    s.includes('sáng chế') ||
+    s.includes('nghiên cứu') ||
+    s.includes('điện mặt trời') ||
+    s.includes('vệ tinh') ||
+    s.includes('tên lửa') ||
+    s.includes('bản vẽ kỹ thuật') ||
+    s.includes('năng lượng')
+  ) {
+    return 'technology';
+  }
+  if (
+    s.includes('chế tạo') ||
+    s.includes('xây dựng') ||
+    s.includes('sửa chữa') ||
+    s.includes('gia cố') ||
+    s.includes('đóng bàn') ||
+    s.includes('lắp ráp') ||
+    s.includes('búa') ||
+    s.includes('cờ-lê') ||
+    s.includes('kho chung') ||
+    s.includes('công trình') ||
+    s.includes('dọn chợ')
+  ) {
+    return 'construction';
+  }
+  if (
+    s.includes('nhà kính') ||
+    s.includes('chăm sóc rau') ||
+    s.includes('thu hoạch') ||
+    s.includes('chăn đàn cừu') ||
+    s.includes('đàn gà') ||
+    s.includes('đánh bắt') ||
+    s.includes('thảo mộc') ||
+    s.includes('bào chế') ||
+    s.includes('vườn') ||
+    s.includes('trồng cây')
+  ) {
+    return 'agriculture';
+  }
+  if (
+    s.includes('ca hát') ||
+    s.includes('văn nghệ') ||
+    s.includes('vẽ tranh') ||
+    s.includes('ký họa') ||
+    s.includes('chạm khắc') ||
+    s.includes('đèn lồng') ||
+    s.includes('nấu món') ||
+    s.includes('bánh mật') ||
+    s.includes('lễ hội') ||
+    s.includes('kể chuyện') ||
+    s.includes('giảng dạy') ||
+    s.includes('đọc sách') ||
+    s.includes('đắp người tuyết')
+  ) {
+    return 'art';
+  }
+  return null;
+}
+
+export function computeInitialSkills(
+  id: number,
+  age: number,
+  job: string,
+  activityHistory: ActivityLogEntry[] = []
+): CitizenSkills {
+  const clamp = (v: number) => Math.max(0, Math.min(100, Math.round(v)));
+  if (age <= 1) {
+    return { agriculture: 1, construction: 1, technology: 1, art: 3 };
+  }
+  if (age <= 3) {
+    return { agriculture: 4, construction: 6, technology: 3, art: 9 };
+  }
+
+  // Deterministic personal aptitude variation so no two citizens have identical skill profiles
+  const v1 = ((id * 17) % 13) - 6;
+  const v2 = ((id * 23) % 13) - 6;
+  const v3 = ((id * 31) % 13) - 6;
+  const v4 = ((id * 37) % 13) - 6;
+  const ageFactor = age < 15 ? 0.45 : age < 25 ? 0.78 : age >= 60 ? 1.08 : 1.0;
+
+  let base: CitizenSkills = {
+    agriculture: 32,
+    construction: 30,
+    technology: 28,
+    art: 34,
+  };
+
+  switch (job) {
+    case 'Nông dân':
+      base = { agriculture: 78, construction: 44, technology: 26, art: 36 };
+      break;
+    case 'Ngư dân':
+      base = { agriculture: 70, construction: 54, technology: 28, art: 34 };
+      break;
+    case 'Nhà sáng chế':
+      base = { agriculture: 34, construction: 66, technology: 84, art: 42 };
+      break;
+    case 'Thầy thuốc':
+      base = { agriculture: 72, construction: 30, technology: 56, art: 46 };
+      break;
+    case 'Giáo viên':
+      base = { agriculture: 42, construction: 32, technology: 58, art: 76 };
+      break;
+    case 'Thương nhân':
+      base = { agriculture: 44, construction: 56, technology: 52, art: 48 };
+      break;
+    case 'Người hòa giải':
+      base = { agriculture: 38, construction: 58, technology: 44, art: 68 };
+      break;
+    case 'Cố vấn làng':
+      base = { agriculture: 62, construction: 64, technology: 42, art: 78 };
+      break;
+    case 'Học sinh':
+      base = { agriculture: 30, construction: 26, technology: 46, art: 48 };
+      break;
+    default:
+      base = { agriculture: 40, construction: 40, technology: 40, art: 40 };
+  }
+
+  const skills: CitizenSkills = {
+    agriculture: clamp((base.agriculture + v1) * ageFactor),
+    construction: clamp((base.construction + v2) * ageFactor),
+    technology: clamp((base.technology + v3) * ageFactor),
+    art: clamp((base.art + v4) * ageFactor),
+  };
+
+  // Boost from actual historical activities performed
+  for (const entry of activityHistory) {
+    const dom = inferSkillDomainFromActivity(entry.activity);
+    if (dom) {
+      skills[dom] = clamp(skills[dom] + 1.5);
+    }
+  }
+  return skills;
+}
+
+export function awardSkillFromActivity(cit: Citizen, activity: string) {
+  if (cit.age <= 2) return;
+  if (!cit.skills) {
+    cit.skills = computeInitialSkills(cit.id, cit.age, cit.job, cit.activityHistory || []);
+  }
+  const dom = inferSkillDomainFromActivity(activity);
+  if (!dom) return;
+  const ambitionBoost = ((cit.traits?.ambition ?? 50) - 50) * 0.012;
+  const specMultiplier = cit.assignedSpecialization === dom ? 1.35 : 1.0;
+  const gain = Math.max(0.8, (1.8 + ambitionBoost) * specMultiplier);
+  cit.skills[dom] = Math.min(100, Math.round((cit.skills[dom] + gain) * 10) / 10);
+}
+
+function resolveRelationTag(a: Citizen, b: Citizen, affinity: number): FriendshipRelationTag {
+  if (a.partnerId === b.id) {
+    return a.relationshipStatus === 'Đã kết hôn' ? 'Bạn đời' : 'Người yêu';
+  }
+  const isFamily =
+    (a.parentIds || []).includes(b.id) ||
+    (a.childrenIds || []).includes(b.id) ||
+    (a.siblingIds || []).includes(b.id);
+  if (isFamily) return 'Gia đình';
+  if (affinity <= -15 || a.rivalId === b.id) return 'Bất đồng';
+  if (affinity >= 32) return 'Bạn thân';
+  if (a.job === b.job && a.age >= 15 && b.age >= 15) return 'Đồng nghiệp';
+  return 'Quen biết';
+}
+
+function defaultInteractionEventLabel(
+  delta: number,
+  tag: FriendshipRelationTag
+): string {
+  if (tag === 'Bạn đời') {
+    return delta < 0 ? 'Tranh luận nhỏ trong gia đình' : 'Cùng nhau vun đắp tổ ấm';
+  }
+  if (tag === 'Người yêu') {
+    return delta < 0 ? 'Chút hờn dỗi khi hẹn hò' : 'Hẹn hò trò chuyện ấm áp';
+  }
+  if (tag === 'Gia đình') {
+    return delta < 0 ? 'Bất đồng ý kiến trong nhà' : 'Sum họp hỏi thăm người thân';
+  }
+  if (delta <= -12) return 'Tranh luận gay gắt bất đồng';
+  if (delta < 0) return 'Có chút hiểu lầm chưa đồng thuận';
+  if (delta >= 12) return 'Gắn kết sâu sắc qua sẻ chia';
+  if (tag === 'Đồng nghiệp') return 'Phối hợp công việc ăn ý';
+  if (tag === 'Bạn thân') return 'Tâm sự thân tình bên nhau';
+  return 'Trò chuyện gặp gỡ tại thung lũng';
+}
+
+function buildInitialFriendshipHistory(
+  finalAffinity: number,
+  totalInteractions: number,
+  tag: FriendshipRelationTag,
+  currentDay: number
+): import('./types').FriendshipHistoryPoint[] {
+  const endDay = Math.max(1, Math.round(currentDay));
+  const startAff =
+    tag === 'Gia đình'
+      ? Math.max(20, Math.round(finalAffinity * 0.55))
+      : tag === 'Bạn đời'
+        ? Math.max(25, Math.round(finalAffinity * 0.45))
+        : tag === 'Bất đồng'
+          ? 6
+          : Math.max(4, Math.round(finalAffinity * 0.35));
+
+  const startLabel =
+    tag === 'Gia đình'
+      ? 'Cùng chung mái ấm gia đình'
+      : tag === 'Bạn đời'
+        ? 'Bén duyên & nên vợ chồng'
+        : tag === 'Đồng nghiệp'
+          ? 'Bắt đầu làm việc chung nghề'
+          : 'Lần đầu làm quen tại thung lũng';
+
+  const latestLabel = defaultInteractionEventLabel(finalAffinity - startAff, tag);
+
+  if (endDay <= 1) {
+    return [
+      {
+        day: 0,
+        affinity: startAff,
+        delta: startAff,
+        interactions: Math.max(1, Math.round(totalInteractions * 0.4)),
+        relationTag: tag === 'Bạn thân' ? 'Quen biết' : tag,
+        eventLabel: startLabel,
+      },
+      {
+        day: 1,
+        affinity: finalAffinity,
+        delta: finalAffinity - startAff,
+        interactions: Math.max(1, totalInteractions),
+        relationTag: tag,
+        eventLabel: latestLabel,
+      },
+    ];
+  }
+
+  const midDay = Math.max(1, Math.floor((1 + endDay) / 2));
+  const midAff = Math.round((startAff + finalAffinity) / 2);
+  const midInteractions = Math.max(1, Math.round(totalInteractions * 0.65));
+
+  const points: import('./types').FriendshipHistoryPoint[] = [
+    {
+      day: 1,
+      affinity: startAff,
+      delta: startAff,
+      interactions: Math.max(1, Math.round(totalInteractions * 0.3)),
+      relationTag: tag === 'Bạn thân' ? 'Quen biết' : tag,
+      eventLabel: startLabel,
+    },
+  ];
+  if (midDay > 1 && midDay < endDay) {
+    points.push({
+      day: midDay,
+      affinity: midAff,
+      delta: midAff - startAff,
+      interactions: midInteractions,
+      relationTag: tag,
+      eventLabel: defaultInteractionEventLabel(midAff - startAff, tag),
+    });
+  }
+  points.push({
+    day: endDay,
+    affinity: finalAffinity,
+    delta: finalAffinity - (points[points.length - 1]?.affinity ?? startAff),
+    interactions: Math.max(1, totalInteractions),
+    relationTag: tag,
+    eventLabel: latestLabel,
+  });
+  return points;
+}
+
+export function syncFriendshipPair(
+  a: Citizen,
+  b: Citizen,
+  day: number,
+  interactionBump = 1,
+  delta = 0,
+  eventLabel?: string
+) {
+  if (a.id === b.id) return;
+  const updateOne = (owner: Citizen, other: Citizen) => {
+    if (!Array.isArray(owner.friendshipList)) owner.friendshipList = [];
+    const aff = Math.round(owner.relationships?.[other.id] ?? 0);
+    const tag = resolveRelationTag(owner, other, aff);
+    const label = eventLabel || defaultInteractionEventLabel(delta, tag);
+    const existing = owner.friendshipList.find((f) => f.citizenId === other.id);
+
+    if (existing) {
+      existing.citizenName = other.name;
+      existing.affinity = aff;
+      existing.interactions = Math.max(1, existing.interactions + interactionBump);
+      existing.lastInteractionDay = Math.max(existing.lastInteractionDay, day);
+      existing.relationTag = tag;
+      if (!Array.isArray(existing.history) || existing.history.length === 0) {
+        existing.history = buildInitialFriendshipHistory(
+          aff,
+          existing.interactions,
+          tag,
+          existing.lastInteractionDay
+        );
+      } else if (interactionBump > 0 || delta !== 0 || eventLabel) {
+        const last = existing.history[existing.history.length - 1];
+        const sameDayCount = existing.history.filter((h) => h.day === day).length;
+        if (last && last.day === day && !eventLabel && sameDayCount >= 2) {
+          last.affinity = aff;
+          last.delta += Math.round(delta);
+          last.interactions = existing.interactions;
+          last.relationTag = tag;
+        } else {
+          existing.history.push({
+            day,
+            affinity: aff,
+            delta: Math.round(delta),
+            interactions: existing.interactions,
+            relationTag: tag,
+            eventLabel: label,
+          });
+        }
+        if (existing.history.length > 24) {
+          existing.history = existing.history.slice(-24);
+        }
+      }
+    } else {
+      const initInteractions = Math.max(1, interactionBump);
+      const history = buildInitialFriendshipHistory(aff, initInteractions, tag, day);
+      if (eventLabel && history.length > 0) {
+        history[history.length - 1].eventLabel = eventLabel;
+      }
+      owner.friendshipList.push({
+        citizenId: other.id,
+        citizenName: other.name,
+        affinity: aff,
+        interactions: initInteractions,
+        lastInteractionDay: day,
+        relationTag: tag,
+        history,
+      });
+    }
+    owner.friendshipList.sort(
+      (x, y) => y.interactions - x.interactions || y.affinity - x.affinity
+    );
+    if (owner.friendshipList.length > 16) {
+      owner.friendshipList.length = 16;
+    }
+  };
+  updateOne(a, b);
+  updateOne(b, a);
+}
+
+function backfillFriendshipLists(citizens: Citizen[], currentDay: number) {
+  const byId = new Map<number, Citizen>();
+  for (const c of citizens) {
+    if (!Array.isArray(c.friendshipList)) c.friendshipList = [];
+    if (!c.relationships) c.relationships = {};
+    byId.set(c.id, c);
+  }
+
+  const ensureLink = (a: Citizen, b: Citizen, minAffinity: number, seedInteractions: number) => {
+    if (a.id === b.id) return;
+    if (a.relationships[b.id] === undefined) {
+      a.relationships[b.id] = minAffinity;
+      b.relationships[a.id] = minAffinity;
+    }
+    const hasA = a.friendshipList.some((f) => f.citizenId === b.id);
+    const hasB = b.friendshipList.some((f) => f.citizenId === a.id);
+    if (!hasA || !hasB) {
+      syncFriendshipPair(a, b, currentDay, seedInteractions);
+    } else {
+      // Refresh names, tags, affinity & ensure history array exists on legacy saves
+      syncFriendshipPair(a, b, currentDay, 0);
+    }
+  };
+
+  for (const c of citizens) {
+    // 1. Existing relationships map entries
+    for (const [otherIdStr, affVal] of Object.entries(c.relationships || {})) {
+      const other = byId.get(Number(otherIdStr));
+      if (other && other.id > c.id) {
+        const estInteractions = Math.max(2, Math.min(18, Math.round(Math.abs(affVal) / 8) + 2));
+        ensureLink(c, other, affVal, estInteractions);
+      }
+    }
+    // 2. Partner
+    if (c.partnerId) {
+      const partner = byId.get(c.partnerId);
+      if (partner && partner.id > c.id) {
+        ensureLink(c, partner, 65, 16);
+      }
+    }
+    // 3. Family (parents, siblings)
+    for (const pid of c.parentIds || []) {
+      const parent = byId.get(pid);
+      if (parent) ensureLink(c, parent, 62, 12);
+    }
+    for (const sid of c.siblingIds || []) {
+      const sib = byId.get(sid);
+      if (sib && sib.id > c.id) ensureLink(c, sib, 48, 10);
+    }
+  }
+
+  // 4. Community coworkers & neighbors so every citizen has a meaningful, interconnected social web
+  for (let i = 0; i < citizens.length; i++) {
+    const a = citizens[i];
+    if (a.age <= 3) continue;
+    for (let j = i + 1; j < citizens.length; j++) {
+      const b = citizens[j];
+      if (b.age <= 3) continue;
+      const sameJob = a.job === b.job;
+      const sameSide = a.id % 2 === b.id % 2 && Math.abs(a.id - b.id) <= 4;
+      if (sameJob && a.friendshipList.length < 6) {
+        ensureLink(a, b, 24 + ((a.id + b.id) % 15), 5 + ((a.id * b.id) % 5));
+      } else if (sameSide && a.friendshipList.length < 4 && b.friendshipList.length < 5) {
+        ensureLink(a, b, 16 + ((a.id + b.id) % 14), 3 + ((a.id + b.id) % 4));
+      }
+    }
+  }
+}
+
+function adjustAffinity(
+  a: Citizen,
+  b: Citizen,
+  delta: number,
+  day = 1,
+  interactionBump = 1,
+  eventLabel?: string
+): number {
   if (!a.relationships) a.relationships = {};
   if (!b.relationships) b.relationships = {};
   const prev = a.relationships[b.id] ?? 0;
@@ -555,6 +1092,7 @@ function adjustAffinity(a: Citizen, b: Citizen, delta: number): number {
     if (a.rivalId === b.id) a.rivalId = null;
     if (b.rivalId === a.id) b.rivalId = null;
   }
+  syncFriendshipPair(a, b, day, interactionBump, delta, eventLabel);
   return next;
 }
 
@@ -676,8 +1214,33 @@ function buildStarterDiary(
   homeName: string,
   favoriteDish: string,
   musicTalent: string,
-  pet: CitizenPet | null
+  pet: CitizenPet | null,
+  age = 24
 ): DiaryEntry[] {
+  if (age <= 1) {
+    return [
+      {
+        id: `diary-init-${id}-baby`,
+        day: 1,
+        season: 'Xuân',
+        category: 'milestone',
+        title: `Những ngày đầu đời ấm áp của bé ${name}`,
+        body: `Cha mẹ ghi hộ: Bé ${name} ngủ rất ngoan trong chiếc nôi gỗ tại ${homeName}, đôi mắt long lanh ngắm tia nắng sớm lọt qua cửa sổ và cười khanh khách mỗi khi nghe hát ru.`,
+      },
+    ];
+  }
+  if (age <= 3) {
+    return [
+      {
+        id: `diary-init-${id}-toddler`,
+        day: 1,
+        season: 'Xuân',
+        category: 'milestone',
+        title: `Những bước chập chững của bé ${name}`,
+        body: `Cha mẹ ghi hộ: Bé ${name} hôm nay tập đi quanh sân ${homeName}, thích thú chỉ tay vào những cánh bướm vàng và bi bô gọi cha mẹ.`,
+      },
+    ];
+  }
   const entries: DiaryEntry[] = [
     {
       id: `diary-init-${id}-1`,
@@ -784,8 +1347,39 @@ function buildStarterActivityHistory(
   job: string,
   homeName: string,
   favoriteDish: string,
-  pet: CitizenPet | null
+  pet: CitizenPet | null,
+  age = 24
 ): ActivityLogEntry[] {
+  if (age <= 1) {
+    return [
+      {
+        id: `act-init-${id}-baby`,
+        day: 1,
+        timeLabel: '07:30',
+        season: 'Xuân',
+        kind: 'rest',
+        activity: `Ngủ ngoan trong nôi ấm tại ${homeName}`,
+        thought: 'Hơi ấm từ vòng tay cha mẹ và tiếng chim ngoài cửa sổ thật êm dịu.',
+        mood: 92,
+        energy: 95,
+      },
+    ];
+  }
+  if (age <= 3) {
+    return [
+      {
+        id: `act-init-${id}-toddler`,
+        day: 1,
+        timeLabel: '07:30',
+        season: 'Xuân',
+        kind: 'leisure',
+        activity: `Chơi xếp khối gỗ & tập đi cùng cha mẹ tại ${homeName}`,
+        thought: 'Bi bô cười vui khi được cha mẹ nắm tay đi dạo quanh sân nhà.',
+        mood: 92,
+        energy: 94,
+      },
+    ];
+  }
   const entries: ActivityLogEntry[] = [
     {
       id: `act-init-${id}-2`,
@@ -818,7 +1412,14 @@ function buildStarterActivityHistory(
 }
 
 function formDailyIntention(cit: Citizen, world: WorldState): string {
+  if (cit.age <= 1) {
+    return `Ngủ thật ngon trong nôi ấm, bú sữa đều và lắng nghe cha mẹ hát ru tại ${cit.homeName}.`;
+  }
+  if (cit.age <= 3) {
+    return `Chập chững tập đi quanh sân ${cit.homeName}, chơi đồ gỗ và quấn quýt bên cha mẹ.`;
+  }
   const weather = world.weather;
+  const traits = cit.traits || { extraversion: 55, optimism: 60, ambition: 50 };
   const partner = cit.partnerId
     ? world.citizens.find((p) => p.id === cit.partnerId)
     : null;
@@ -843,6 +1444,12 @@ function formDailyIntention(cit: Citizen, world: WorldState): string {
   }
   if (!cit.hasVotedCurrentRound && cit.age >= 15) {
     return 'Hôm nay nhất định phải thu xếp ra Hòm Phiếu Quảng Trường để gửi gắm tiếng nói của mình.';
+  }
+  if (traits.ambition >= 68 && cit.stage !== 'Trẻ em') {
+    return `Đặt mục tiêu vượt trội trong nghề ${cit.job.toLowerCase()}, mở rộng sáng kiến mới và tích lũy thêm Đồng Nắng.`;
+  }
+  if (traits.extraversion <= 35) {
+    return `Làm tròn công việc ${cit.job.toLowerCase()} thật tập trung, chiều về góc hiên yên tĩnh đọc sách và thư giãn một mình.`;
   }
   if (cit.wealth <= 28 && cit.stage !== 'Trẻ em') {
     return 'Cố gắng nhận thêm việc ở Nhà Kính hoặc Chợ để tích cóp thêm Đồng Nắng lo cho cuộc sống.';
@@ -889,6 +1496,9 @@ function recordCitizenActivity(world: WorldState, cit: Citizen) {
   if (cit.activityHistory.length > 32) {
     cit.activityHistory.length = 32;
   }
+
+  // Grow real craft/tech/farm/art skills from every performed activity!
+  awardSkillFromActivity(cit, cit.activity);
 
   // Distill standout personal choices into a first-person diary entry (avoid flooding same day)
   const sameDayDailyCount = (cit.diary || []).filter(
@@ -947,7 +1557,123 @@ export const EMOTION_LABELS: Record<CitizenEmotionType, string> = {
   anxious: 'Lo âu',
   sad: 'Buồn bã',
   grieving: 'Thương tiếc',
+  angry: 'Giận dữ',
+  envious: 'Đố kỵ',
+  greedy: 'Tham lam',
 };
+
+export const HUMAN_FLAW_META: Array<{
+  key: HumanFlawKey;
+  label: string;
+  shortDesc: string;
+}> = [
+  { key: 'wrath', label: 'Nóng nảy / Bạo lực', shortDesc: 'Dễ mất bình tĩnh, xô xát khi bất đồng' },
+  { key: 'lust', label: 'Đa tình / Ngoại tình', shortDesc: 'Khó giữ chung thủy khi tình cảm rạn nứt' },
+  { key: 'greed', label: 'Tham lam tiền bạc', shortDesc: 'Thích tích trữ Đồng Nắng, nâng giá & trục lợi' },
+  { key: 'envy', label: 'Đố kỵ', shortDesc: 'Hay so bì, khó chịu khi thấy người khác hơn mình' },
+  { key: 'gluttony', label: 'Tham ăn', shortDesc: 'Hay ăn vặt quá độ và lấy thêm phần lương thực' },
+  { key: 'pride', label: 'Tự cao tự đại', shortDesc: 'Khoe khoang thành tích, hay xem nhẹ người khác' },
+  { key: 'sloth', label: 'Lười biếng', shortDesc: 'Trốn việc, nằm ườn nghỉ ngơi và ỷ lại Kho Chung' },
+];
+
+export function generateHumanFlaws(id: number, age: number): HumanFlaws {
+  const roll = (min: number, max: number, skewHighChance = 0.24): number => {
+    const base = min + Math.random() * (max - min);
+    const boosted =
+      Math.random() < skewHighChance ? Math.min(96, base + 22 + Math.random() * 22) : base;
+    return Math.max(0, Math.min(98, Math.round(boosted)));
+  };
+
+  // Toddlers & children have innocent baselines (no infidelity or financial greed)
+  if (age <= 6) {
+    return {
+      wrath: roll(5, 22, 0.08),
+      lust: 0,
+      gluttony: roll(18, 48, 0.2),
+      greed: 0,
+      pride: roll(4, 18, 0.05),
+      envy: roll(6, 24, 0.1),
+      sloth: roll(10, 32, 0.1),
+    };
+  }
+  if (age < 15) {
+    return {
+      wrath: roll(8, 34, 0.12),
+      lust: 0,
+      gluttony: roll(16, 56, 0.22),
+      greed: roll(5, 25, 0.08),
+      pride: roll(10, 38, 0.14),
+      envy: roll(12, 42, 0.18),
+      sloth: roll(14, 52, 0.22),
+    };
+  }
+
+  // Adults: full free-will spectrum — some calm & virtuous, others dramatically flawed!
+  const seedMod = id % 7;
+  const flaws: HumanFlaws = {
+    wrath: roll(8, 56, seedMod === 1 ? 0.65 : 0.24),
+    lust: roll(6, 52, seedMod === 2 ? 0.65 : 0.22),
+    gluttony: roll(10, 58, seedMod === 3 ? 0.62 : 0.25),
+    greed: roll(10, 58, seedMod === 4 ? 0.68 : 0.26),
+    pride: roll(12, 60, seedMod === 5 ? 0.65 : 0.26),
+    envy: roll(10, 58, seedMod === 6 ? 0.68 : 0.28),
+    sloth: roll(10, 56, seedMod === 0 ? 0.62 : 0.24),
+  };
+  return flaws;
+}
+
+export function createInitialHumanNatureStats(): HumanNatureStats {
+  return {
+    violenceCount: 0,
+    infidelityCount: 0,
+    greedCount: 0,
+    envyCount: 0,
+    gluttonyCount: 0,
+    prideCount: 0,
+    slothCount: 0,
+    totalSocialChecks: 12,
+    recentIncidents: [],
+  };
+}
+
+function ensureHumanNature(world: WorldState): HumanNatureStats {
+  if (!world.humanNature) {
+    world.humanNature = createInitialHumanNatureStats();
+  }
+  return world.humanNature;
+}
+
+function recordHumanNatureIncident(
+  world: WorldState,
+  category: HumanNatureIncidentCategory,
+  citizen: Citizen,
+  summary: string,
+  target?: Citizen | null
+) {
+  const hn = ensureHumanNature(world);
+  if (category === 'violence') hn.violenceCount += 1;
+  else if (category === 'infidelity') hn.infidelityCount += 1;
+  else if (category === 'greed') hn.greedCount += 1;
+  else if (category === 'envy') hn.envyCount += 1;
+  else if (category === 'gluttony') hn.gluttonyCount += 1;
+  else if (category === 'pride') hn.prideCount += 1;
+  else if (category === 'sloth') hn.slothCount += 1;
+
+  hn.recentIncidents.unshift({
+    id: `hn-${world.day}-${Math.round(world.minuteOfDay)}-${category}-${citizen.id}-${Math.floor(Math.random() * 10000)}`,
+    day: world.day,
+    time: `Ngày ${world.day} · ${formatClock(world.minuteOfDay)}`,
+    category,
+    citizenId: citizen.id,
+    citizenName: citizen.name,
+    targetId: target?.id,
+    targetName: target?.name,
+    summary,
+  });
+  if (hn.recentIncidents.length > 36) {
+    hn.recentIncidents.length = 36;
+  }
+}
 
 export function setCitizenEmotion(
   cit: Citizen,
@@ -972,6 +1698,36 @@ export function computeCitizenEmotion(
   const nowMin = Math.round(world.day * 1440 + world.minuteOfDay);
   const act = (cit.activity || '').toLowerCase();
   const prev = cit.emotion;
+  const optOffset = ((cit.traits?.optimism ?? 55) - 50) * 0.16; // Optimists handle setbacks better; pessimists feel gloom earlier
+
+  // Age-authentic emotional world for infants & toddlers (0-3)
+  if (cit.age <= 3) {
+    if (cit.isSick) {
+      return {
+        type: 'sad',
+        label: EMOTION_LABELS.sad,
+        intensity: 80,
+        cause: 'Bé hơi mệt và quấy nhẹ, đang được cha mẹ vỗ về chăm sóc.',
+        updatedAtMinute: nowMin,
+      };
+    }
+    if (act.includes('ngủ') || cit.energy < 42) {
+      return {
+        type: 'peaceful',
+        label: EMOTION_LABELS.peaceful,
+        intensity: 84,
+        cause: 'Đang say giấc ngủ ngọt ngào trong hơi ấm gia đình.',
+        updatedAtMinute: nowMin,
+      };
+    }
+    return {
+      type: 'joyful',
+      label: EMOTION_LABELS.joyful,
+      intensity: 88,
+      cause: 'Hồn nhiên cười vui và cảm nhận thế giới ấm áp bên cha mẹ.',
+      updatedAtMinute: nowMin,
+    };
+  }
 
   // 1. Deepest acute states always take immediate precedence
   if ((cit.griefTimer ?? 0) > 0) {
@@ -994,13 +1750,23 @@ export function computeCitizenEmotion(
     };
   }
 
-  // Respect vivid event-triggered emotion bursts for ~50 in-game minutes so life milestones resonate visibly
+  // Respect vivid event-triggered emotion bursts so life milestones & intense flaws resonate visibly (incl. 3D icons)
+  const burstDuration =
+    prev && (prev.type === 'angry' || prev.type === 'envious' || prev.type === 'greedy')
+      ? 85
+      : 50;
   if (
     prev &&
     nowMin - prev.updatedAtMinute >= 0 &&
-    nowMin - prev.updatedAtMinute < 50 &&
-    (prev.type === 'in_love' || prev.type === 'excited' || prev.type === 'sad' || prev.type === 'joyful') &&
-    prev.intensity >= 84
+    nowMin - prev.updatedAtMinute < burstDuration &&
+    (prev.type === 'in_love' ||
+      prev.type === 'excited' ||
+      prev.type === 'sad' ||
+      prev.type === 'joyful' ||
+      prev.type === 'angry' ||
+      prev.type === 'envious' ||
+      prev.type === 'greedy') &&
+    prev.intensity >= 80
   ) {
     return prev;
   }
@@ -1025,8 +1791,8 @@ export function computeCitizenEmotion(
     };
   }
 
-  // 3. Heartbreak / low mood / financial or interpersonal tension
-  if (cit.relationshipStatus === 'Vừa chia tay' || cit.mood < 48) {
+  // 3. Heartbreak / low mood / financial or interpersonal tension (modulated by Optimism trait!)
+  if (cit.relationshipStatus === 'Vừa chia tay' || cit.mood + optOffset < 48) {
     return {
       type: 'sad',
       label: EMOTION_LABELS.sad,
@@ -1037,6 +1803,47 @@ export function computeCitizenEmotion(
           : cit.emotionalNote || 'Tâm trạng hôm nay có chút trĩu nặng.',
       updatedAtMinute: nowMin,
     };
+  }
+
+  const flaws = cit.flaws;
+  if (flaws && cit.age >= 15) {
+    if (flaws.wrath >= 68 && (cit.rivalId !== null || cit.mood < 64)) {
+      return {
+        type: 'angry',
+        label: EMOTION_LABELS.angry,
+        intensity: Math.min(96, Math.round(68 + flaws.wrath * 0.28)),
+        cause:
+          cit.dramaNote ||
+          'Đang bực dọc, dễ nổi nóng và sẵn sàng đôi co với ai trái ý mình.',
+        updatedAtMinute: nowMin,
+      };
+    }
+    if (flaws.envy >= 68 && cit.wealth < 78 && cit.mood < 82) {
+      return {
+        type: 'envious',
+        label: EMOTION_LABELS.envious,
+        intensity: Math.min(95, Math.round(65 + flaws.envy * 0.3)),
+        cause:
+          cit.dramaNote ||
+          'Đang so bì, ấm ức khi thấy hàng xóm sung túc và được trọng vọng hơn mình.',
+        updatedAtMinute: nowMin,
+      };
+    }
+    if (
+      flaws.greed >= 68 &&
+      (act.includes('chợ') || act.includes('đồng nắng') || act.includes('tích trữ') || cit.wealth < 105) &&
+      cit.mood < 86
+    ) {
+      return {
+        type: 'greedy',
+        label: EMOTION_LABELS.greedy,
+        intensity: Math.min(95, Math.round(66 + flaws.greed * 0.28)),
+        cause:
+          cit.dramaNote ||
+          'Đang toan tính cách gom thêm Đồng Nắng và tìm món hời ngoài Chợ.',
+        updatedAtMinute: nowMin,
+      };
+    }
   }
 
   if ((cit.rivalId && cit.mood < 66) || (cit.wealth < 24 && cit.mood < 70)) {
@@ -1269,6 +2076,150 @@ function buildStarterMilestones(
   return milestones;
 }
 
+export const TRAIT_AXES_META: Array<{
+  key: keyof CitizenPersonalityTraits;
+  lowLabel: string;
+  highLabel: string;
+}> = [
+  { key: 'extraversion', lowLabel: 'Hướng nội', highLabel: 'Hướng ngoại' },
+  { key: 'optimism', lowLabel: 'Bi quan', highLabel: 'Lạc quan' },
+  { key: 'ambition', lowLabel: 'Thỏa mãn', highLabel: 'Tham vọng' },
+];
+
+export function generatePersonalityTraits(
+  id: number,
+  job: string,
+  personality: string
+): CitizenPersonalityTraits {
+  const clamp = (v: number) => Math.max(8, Math.min(94, Math.round(v)));
+  // Deterministic diverse base spread so citizens naturally span introverts, extroverts, optimists, skeptics, ambitious strivers & peaceful souls
+  const h1 = ((id * 37 + 19) % 73) + 14; // 14..86
+  const h2 = ((id * 53 + 29) % 71) + 15; // 15..85
+  const h3 = ((id * 41 + 11) % 75) + 12; // 12..86
+
+  let ext = h1;
+  let opt = h2;
+  let amb = h3;
+
+  const p = personality.toLowerCase();
+  if (p.includes('cởi mở') || p.includes('vui vẻ') || p.includes('ấm áp')) {
+    ext += 14;
+    opt += 12;
+  }
+  if (p.includes('điềm tĩnh') || p.includes('trầm') || p.includes('sâu sắc')) {
+    ext -= 16;
+  }
+  if (p.includes('tò mò') || p.includes('sáng tạo') || p.includes('nhiệt huyết')) {
+    amb += 15;
+    opt += 8;
+  }
+  if (p.includes('công bằng') || p.includes('trách nhiệm')) {
+    amb += 10;
+  }
+
+  if (job === 'Thương nhân' || job === 'Nhà sáng chế' || job === 'Kỹ sư năng lượng') {
+    amb += 12;
+  } else if (job === 'Nghệ sĩ' || job === 'Người hòa giải') {
+    ext += 10;
+  } else if (job === 'Cố vấn làng') {
+    amb -= 14;
+    opt += 6;
+  }
+
+  return {
+    extraversion: clamp(ext),
+    optimism: clamp(opt),
+    ambition: clamp(amb),
+  };
+}
+
+export function applyCitizenAIThought(
+  world: WorldState,
+  citizenId: number,
+  thought: {
+    innerThought: string;
+    dailyIntention?: string;
+    chosenActivity?: string;
+    chosenLandmark?: string;
+    spokenLine?: string;
+  }
+) {
+  const cit = world.citizens.find((c) => c.id === citizenId);
+  if (!cit) return;
+
+  const timeLabel = formatClock(world.minuteOfDay);
+  if (thought.innerThought) {
+    cit.freeWillThought = thought.innerThought;
+    cit.aiLastThought = thought.innerThought;
+    cit.aiLastThoughtAt = `N${world.day} · ${timeLabel}`;
+  }
+  if (thought.dailyIntention && cit.age > 3) {
+    cit.dailyIntention = thought.dailyIntention;
+  }
+  if (thought.chosenActivity && cit.age > 1) {
+    cit.activity = thought.chosenActivity;
+  }
+
+  // Move citizen to their independently reasoned landmark (babies stay safe at home!)
+  if (cit.age > 3 && thought.chosenLandmark) {
+    const lm = LANDMARKS.find((l) => l.id === thought.chosenLandmark);
+    if (lm) {
+      cit.targetGx = lm.gx + (Math.random() - 0.5) * 1.9;
+      cit.targetGy = lm.gy + (Math.random() - 0.5) * 1.9;
+    }
+  }
+
+  if (thought.spokenLine && cit.speechTimer <= 0.5) {
+    recordSpeech(world, cit, thought.spokenLine, 5.2);
+  }
+
+  recordCitizenActivity(world, cit);
+  cit.emotion = computeCitizenEmotion(cit, world);
+  cit.decisionTimer = Math.max(cit.decisionTimer, 12.0);
+}
+
+export function appendAIDailyDiaryEntry(
+  world: WorldState,
+  citizenId: number,
+  payload: {
+    day: number;
+    title: string;
+    sentence: string;
+    category: DiaryEntryCategory;
+  }
+) {
+  const cit = world.citizens.find((c) => c.id === citizenId);
+  if (!cit || !payload.sentence.trim()) return;
+  if (!Array.isArray(cit.diary)) cit.diary = [];
+  if (!Array.isArray(cit.aiDiaryDays)) cit.aiDiaryDays = [];
+
+  // Replace existing AI entry for the same day if regenerated, else unshift cleanly
+  const existingIdx = cit.diary.findIndex(
+    (d) => d.aiGenerated && d.day === payload.day
+  );
+  const season = SEASONS[world.seasonIndex % SEASONS.length] || 'Xuân';
+  const entry: DiaryEntry = {
+    id: `diary-ai-${payload.day}-${cit.id}-${Date.now()}`,
+    day: payload.day,
+    season,
+    category: payload.category || 'daily',
+    title: payload.title || `Suy ngẫm Ngày ${payload.day}`,
+    body: payload.sentence.trim(),
+    aiGenerated: true,
+  };
+
+  if (existingIdx >= 0) {
+    cit.diary[existingIdx] = entry;
+  } else {
+    cit.diary.unshift(entry);
+    if (cit.diary.length > 30) cit.diary.length = 30;
+  }
+  if (!cit.aiDiaryDays.includes(payload.day)) {
+    cit.aiDiaryDays.push(payload.day);
+    if (cit.aiDiaryDays.length > 30) cit.aiDiaryDays = cit.aiDiaryDays.slice(-30);
+  }
+}
+
 function createCitizenInternal(
   id: number,
   custom: Partial<Citizen> & { name?: string; age?: number; job?: string } = {}
@@ -1276,11 +2227,15 @@ function createCitizenInternal(
   const age = custom.age !== undefined ? custom.age : 18 + Math.floor(Math.random() * 38);
   const stage = getLifeStage(age);
   const job =
-    stage === 'Trẻ em'
-      ? 'Học sinh'
-      : stage === 'Cao tuổi'
-        ? 'Cố vấn làng'
-        : custom.job || JOBS[Math.floor(Math.random() * JOBS.length)];
+    age <= 1
+      ? 'Em bé sơ sinh'
+      : age <= 4
+        ? 'Bé tập đi'
+        : stage === 'Trẻ em'
+          ? 'Học sinh'
+          : stage === 'Cao tuổi'
+            ? 'Cố vấn làng'
+            : custom.job || JOBS[Math.floor(Math.random() * JOBS.length)];
 
   const name =
     custom.name ||
@@ -1291,30 +2246,50 @@ function createCitizenInternal(
   const home = isWestHome
     ? LANDMARKS.find((l) => l.id === 'homes_west')!
     : LANDMARKS.find((l) => l.id === 'homes_east')!;
-  const homeName = isWestHome
-    ? `Nhà Vòm Đồi Tây số ${Math.ceil(id / 2)}`
-    : `Nhà Gỗ Ven Sông Đông số ${Math.ceil(id / 2)}`;
+  const homeName =
+    custom.homeName ||
+    (isWestHome
+      ? `Nhà Vòm Đồi Tây số ${Math.ceil(id / 2)}`
+      : `Nhà Gỗ Ven Sông Đông số ${Math.ceil(id / 2)}`);
+
+  const personality =
+    custom.personality ||
+    PERSONALITIES[Math.floor(Math.random() * PERSONALITIES.length)];
+  const traits = custom.traits
+    ? { ...custom.traits }
+    : generatePersonalityTraits(id, job, personality);
+  const flaws = custom.flaws ? { ...custom.flaws } : generateHumanFlaws(id, age);
 
   const jobWishes = INITIAL_WISHES_BY_JOB[job] || INITIAL_WISHES_BY_JOB['Nông dân'];
   const personalWish =
-    custom.personalWish || jobWishes[id % jobWishes.length];
+    custom.personalWish ||
+    (age <= 1
+      ? 'Được cha mẹ ôm ấp, ngủ thật ngon trong nôi và lớn nhanh khỏe mạnh.'
+      : age <= 4
+        ? 'Được cha mẹ nắm tay tập đi và chơi xếp khối gỗ ngoài sân nắng.'
+        : jobWishes[id % jobWishes.length]);
 
-  // Organic economic diversity from day 1: struggling, comfortable, and prosperous neighbors
+  // Organic economic diversity from day 1: babies hold 0 currency; adults span struggling to prosperous
   let initialWealth = 52;
   if (custom.wealth !== undefined) {
     initialWealth = custom.wealth;
+  } else if (age <= 4) {
+    initialWealth = 0;
   } else if (stage === 'Trẻ em') {
-    initialWealth = 35;
+    initialWealth = 15;
   } else {
     const tierRoll = id % 5;
     if (tierRoll === 0) initialWealth = 18 + (id * 3) % 9; // Khó khăn
     else if (tierRoll === 1 || tierRoll === 4) initialWealth = 82 + (id * 5) % 24; // Sung túc
     else initialWealth = 44 + (id * 7) % 24; // Đủ đầy
   }
-  const economicTier = getEconomicTier(initialWealth);
+  const economicTier = age <= 4 ? 'Đủ đầy' : getEconomicTier(initialWealth);
 
-  // ~60% of citizens naturally adopt a companion dog or cat
-  const hasPet = custom.pet !== undefined ? Boolean(custom.pet) : id % 5 !== 2 && id % 5 !== 4;
+  // ~60% of older children & adults naturally adopt a companion dog or cat (babies under 6 don't walk pets alone)
+  const hasPet =
+    custom.pet !== undefined
+      ? Boolean(custom.pet)
+      : age >= 6 && id % 5 !== 2 && id % 5 !== 4;
   const pet: CitizenPet | null =
     custom.pet !== undefined
       ? custom.pet
@@ -1323,28 +2298,40 @@ function createCitizenInternal(
         : null;
 
   const initialEmotion =
-    economicTier === 'Khó khăn'
-      ? 'Cuộc sống còn chật vật đôi chút, nhưng luôn tin vào sự đùm bọc của làng.'
-      : economicTier === 'Sung túc'
-        ? 'Cảm thấy may mắn và dư dả, sẵn lòng sẻ chia cùng hàng xóm.'
-        : 'Bình yên, đủ đầy và trân trọng từng buổi sáng nắng ấm.';
+    age <= 3
+      ? 'Ấm áp, hồn nhiên và luôn cảm thấy an toàn trong vòng tay cha mẹ.'
+      : economicTier === 'Khó khăn'
+        ? 'Cuộc sống còn chật vật đôi chút, nhưng luôn tin vào sự đùm bọc của làng.'
+        : economicTier === 'Sung túc'
+          ? 'Cảm thấy may mắn và dư dả, sẵn lòng sẻ chia cùng hàng xóm.'
+          : 'Bình yên, đủ đầy và trân trọng từng buổi sáng nắng ấm.';
 
   const favoriteDish =
-    custom.favoriteDish || VALLEY_DISHES[(id - 1) % VALLEY_DISHES.length];
+    custom.favoriteDish ||
+    (age <= 3
+      ? 'Sữa ấm & cháo yến mạch mật ong mềm'
+      : VALLEY_DISHES[(id - 1) % VALLEY_DISHES.length]);
   const musicTalent =
-    custom.musicTalent || MUSIC_TALENTS[(id - 1) % MUSIC_TALENTS.length];
+    custom.musicTalent ||
+    (age <= 3
+      ? 'Cười thích thú mỗi khi nghe cha mẹ hát ru'
+      : MUSIC_TALENTS[(id - 1) % MUSIC_TALENTS.length]);
   const initialDiary = custom.diary
     ? [...custom.diary]
-    : buildStarterDiary(id, name, job, homeName, favoriteDish, musicTalent, pet);
+    : buildStarterDiary(id, name, job, homeName, favoriteDish, musicTalent, pet, age);
   const initialActivityHistory = custom.activityHistory
     ? [...custom.activityHistory]
-    : buildStarterActivityHistory(id, job, homeName, favoriteDish, pet);
+    : buildStarterActivityHistory(id, job, homeName, favoriteDish, pet, age);
   const dishShort = favoriteDish.split(' ').slice(0, 4).join(' ');
   const initialIntention =
     custom.dailyIntention ||
-    (pet
-      ? `Làm tròn công việc ${job.toLowerCase()}, chiều dắt ${pet.type.toLowerCase()} ${pet.name} đi dạo và tận hưởng buổi tối ấm áp.`
-      : `Chăm chút công việc ${job.toLowerCase()}, tối về nấu món ${dishShort.toLowerCase()} và trò chuyện cùng bà con.`);
+    (age <= 1
+      ? `Ngủ ngoan trong nôi ấm và lớn nhanh trong vòng tay cha mẹ tại ${homeName}.`
+      : age <= 3
+        ? `Tập đi quanh sân ${homeName} và vui chơi bên cha mẹ.`
+        : pet
+          ? `Làm tròn công việc ${job.toLowerCase()}, chiều dắt ${pet.type.toLowerCase()} ${pet.name} đi dạo và tận hưởng buổi tối ấm áp.`
+          : `Chăm chút công việc ${job.toLowerCase()}, tối về nấu món ${dishShort.toLowerCase()} và trò chuyện cùng bà con.`);
   const initialMilestones = custom.milestones
     ? [...custom.milestones]
     : buildStarterMilestones(
@@ -1360,40 +2347,58 @@ function createCitizenInternal(
   const initialMood = 84 + Math.random() * 14;
   const initialEmotionState: CitizenEmotionState =
     custom.emotion ||
-    (economicTier === 'Khó khăn'
+    (age <= 3
       ? {
-          type: 'thoughtful',
-          label: EMOTION_LABELS.thoughtful,
-          intensity: 66,
+          type: 'joyful',
+          label: EMOTION_LABELS.joyful,
+          intensity: 90,
           cause: initialEmotion,
           updatedAtMinute: 480,
         }
-      : initialMood >= 90
+      : economicTier === 'Khó khăn'
         ? {
-            type: 'joyful',
-            label: EMOTION_LABELS.joyful,
-            intensity: Math.round(initialMood),
+            type: 'thoughtful',
+            label: EMOTION_LABELS.thoughtful,
+            intensity: 66,
             cause: initialEmotion,
             updatedAtMinute: 480,
           }
-        : {
-            type: 'peaceful',
-            label: EMOTION_LABELS.peaceful,
-            intensity: Math.round(initialMood * 0.9),
-            cause: initialEmotion,
-            updatedAtMinute: 480,
-          });
+        : initialMood >= 90
+          ? {
+              type: 'joyful',
+              label: EMOTION_LABELS.joyful,
+              intensity: Math.round(initialMood),
+              cause: initialEmotion,
+              updatedAtMinute: 480,
+            }
+          : {
+              type: 'peaceful',
+              label: EMOTION_LABELS.peaceful,
+              intensity: Math.round(initialMood * 0.9),
+              cause: initialEmotion,
+              updatedAtMinute: 480,
+            });
+
+  const birthDay =
+    typeof custom.birthDay === 'number'
+      ? custom.birthDay
+      : 1 - age * DAYS_PER_YEAR - (age > 0 ? id % DAYS_PER_YEAR : 0);
 
   return {
     id,
     name,
+    birthDay,
     age,
     stage,
     job,
     civicOffice: custom.civicOffice ?? null,
-    personality:
-      custom.personality ||
-      PERSONALITIES[Math.floor(Math.random() * PERSONALITIES.length)],
+    personality,
+    traits,
+    flaws,
+    affairPartnerId: custom.affairPartnerId ?? null,
+    skills: custom.skills
+      ? { ...custom.skills }
+      : computeInitialSkills(id, age, job, initialActivityHistory),
     outfit: OUTFIT_COLORS[id % OUTFIT_COLORS.length],
     homeName,
     gx: home.gx + (Math.random() - 0.5) * 2.2,
@@ -1405,9 +2410,13 @@ function createCitizenInternal(
     freeWillThought:
       initialActivityHistory[0]?.thought ||
       'Hôm nay mình tự chọn đi dạo một vòng rồi bắt đầu công việc yêu thích.',
+    aiDiaryDays: custom.aiDiaryDays ? [...custom.aiDiaryDays] : [],
     dailyIntention: initialIntention,
     personalWish,
-    lastDream: SLEEP_DREAMS[(id - 1) % SLEEP_DREAMS.length],
+    lastDream:
+      age <= 3
+        ? 'Mơ thấy vòng tay êm ái của cha mẹ và ánh nắng vàng ấm áp.'
+        : SLEEP_DREAMS[(id - 1) % SLEEP_DREAMS.length],
     beliefSystem:
       custom.beliefSystem || BELIEF_TRADITIONS[(id - 1) % BELIEF_TRADITIONS.length],
     originLegend:
@@ -1424,6 +2433,7 @@ function createCitizenInternal(
     exPartnerName: custom.exPartnerName ?? null,
     dramaNote: custom.dramaNote ?? '',
     relationships: custom.relationships ? { ...custom.relationships } : {},
+    friendshipList: Array.isArray(custom.friendshipList) ? [...custom.friendshipList] : [],
     rivalId: custom.rivalId ?? null,
     pet,
     petBond: pet ? 70 + ((id * 7) % 22) : 0,
@@ -1439,6 +2449,7 @@ function createCitizenInternal(
     partnerId: null,
     parents: custom.parents || [],
     parentIds: custom.parentIds ? [...custom.parentIds] : [],
+    siblingIds: custom.siblingIds ? [...custom.siblingIds] : [],
     childrenIds: custom.childrenIds ? [...custom.childrenIds] : [],
     marriageHistory: custom.marriageHistory ? [...custom.marriageHistory] : [],
     diary: initialDiary,
@@ -1656,6 +2667,7 @@ export function castFreeWillBallot(cit: Citizen, world: WorldState): CitizenBall
 
   let bestProp = election.proposals[0];
   let bestScore = -Infinity;
+  const traits = cit.traits || { extraversion: 55, optimism: 60, ambition: 50 };
 
   for (const prop of election.proposals) {
     let score = cit.values[prop.category] ?? 50;
@@ -1666,28 +2678,44 @@ export function castFreeWillBallot(cit: Citizen, world: WorldState): CitizenBall
         score = cand.lawCompliance * 0.5 + cand.values[prop.category] * 0.6;
         if (cit.partnerId === cand.id) score += 22;
         if (cit.job === cand.job) score += 12;
-        if (cand.id === cit.id) score += 15;
+        // Ambitious citizens strongly back themselves or other ambitious innovators
+        if (cand.id === cit.id) score += 10 + (traits.ambition - 50) * 0.35;
+        const candTraits = cand.traits || { extraversion: 55, optimism: 60, ambition: 50 };
+        score += (100 - Math.abs(traits.extraversion - candTraits.extraversion)) * 0.08;
+        if (traits.optimism >= 62 && candTraits.optimism >= 60) score += 8;
+        if (traits.ambition >= 65 && candTraits.ambition >= 60) score += 10;
       }
     } else {
-      if (prop.effect === 'herbal_care' && (cit.isSick || world.weather !== 'sunny' || cit.age > 55)) {
+      // Personality Traits directly shape policy voting!
+      if (prop.category === 'innovation' || prop.category === 'trade') {
+        score += (traits.ambition - 50) * 0.42 + (traits.optimism - 50) * 0.22;
+      }
+      if (prop.category === 'culture') {
+        score += (traits.extraversion - 50) * 0.42;
+      }
+      if (prop.category === 'welfare' || prop.category === 'ecology') {
+        // Cautious/pessimistic or contented citizens value safety nets and calm ecological balance
+        score += (50 - traits.optimism) * 0.26 + (50 - traits.ambition) * 0.22;
+      }
+      if (prop.effect === 'herbal_care' && (cit.isSick || world.weather !== 'sunny' || cit.age > 55 || traits.optimism < 42)) {
         score += 24;
       }
-      if (prop.effect === 'firefly_festival' && (cit.mood < 82 || cit.age < 32)) {
+      if (prop.effect === 'firefly_festival' && (cit.mood < 82 || cit.age < 32 || traits.extraversion >= 62)) {
         score += 20;
       }
       if (prop.effect === 'river_orchard' && (world.foodStock < 260 || cit.job === 'Nông dân')) {
         score += 22;
       }
-      if (prop.effect === 'youth_apprenticeship' && (cit.job === 'Nhà sáng chế' || cit.job === 'Giáo viên' || cit.age < 28)) {
+      if (prop.effect === 'youth_apprenticeship' && (cit.job === 'Nhà sáng chế' || cit.job === 'Giáo viên' || cit.age < 28 || traits.ambition >= 64)) {
         score += 22;
       }
-      if (prop.effect === 'quiet_night' && (cit.age > 50 || cit.energy < 60)) {
+      if (prop.effect === 'quiet_night' && (cit.age > 50 || cit.energy < 60 || traits.extraversion <= 38)) {
         score += 22;
       }
     }
 
     // Authentic individual free-will variance
-    score += (Math.random() - 0.5) * 30;
+    score += (Math.random() - 0.5) * 26;
 
     if (score > bestScore) {
       bestScore = score;
@@ -1965,11 +2993,21 @@ export function tallyAndEnactElection(world: WorldState): CompletedElection | nu
   world.harmony = Math.min(100, world.harmony + 3);
   world.lawOrderIndex = Math.min(100, world.lawOrderIndex + 2);
 
-  // Automatically open the next democratic cycle (Citizens govern themselves continuously!)
-  world.nextElectionRound += 1;
+  // Launch celebratory 3D fireworks above the Plaza when a new law passes or ballot counting concludes!
+  world.fireworksTimer = 12.0;
+  world.fireworksBurstSeq = (world.fireworksBurstSeq || 0) + 1;
+  world.fireworksReason =
+    election.kind === 'law'
+      ? `Ban hành luật mới: ${winningProp.title}`
+      : `Kiểm phiếu thành công: ${winningProp.title}`;
+
   world.citizens.forEach((c) => {
     c.hasVotedCurrentRound = false;
+    c.mood = Math.min(100, c.mood + 3);
   });
+
+  // Automatically open the next democratic cycle (Citizens govern themselves continuously!)
+  world.nextElectionRound += 1;
   world.currentElection = buildNextElectionSession(world);
 
   recordStatsSample(world);
@@ -2000,6 +3038,7 @@ export function recordStatsSample(world: WorldState) {
     world.statsHistory.length > 0
       ? world.statsHistory[world.statsHistory.length - 1].seq
       : 0;
+  const hnMetrics = computeHumanNatureMetrics(world);
   const sample: StatsSample = {
     seq: prevSeq + 1,
     day: world.day,
@@ -2009,6 +3048,10 @@ export function recordStatsSample(world: WorldState) {
     happiness: getAverageHappiness(world),
     lawOrder: world.lawOrderIndex,
     harmony: world.harmony,
+    violenceRate: hnMetrics.violenceRate,
+    infidelityRate: hnMetrics.infidelityRate,
+    greedRate: hnMetrics.greedRate,
+    envyRate: hnMetrics.envyRate,
   };
   world.statsHistory.push(sample);
   if (world.statsHistory.length > 60) {
@@ -2148,6 +3191,9 @@ export function createInitialWorld(): WorldState {
   citizens[15].parentIds = [citizens[7].id, citizens[8].id];
   adjustAffinity(citizens[7], citizens[8], 72);
 
+  // Synchronize explicit siblingIds across all initial family trees
+  syncFamilySiblingLinks(citizens);
+
   // Realistic past divorce record: Thảo Vy (3) & Bảo Lâm (4) peacefully divorced earlier,
   // and now Thảo Vy is dating Hà My (5)!
   citizens[2].exPartnerName = citizens[3].name;
@@ -2185,9 +3231,16 @@ export function createInitialWorld(): WorldState {
     citizens[6].dramaNote = `Hơi bất đồng quan điểm với ${citizens[5].name} về cách chia gian hàng ngoài Chợ.`;
     adjustAffinity(citizens[5], citizens[6], -26);
   }
-  // Warm neighborhood friendships
-  if (citizens[7] && citizens[11]) adjustAffinity(citizens[7], citizens[11], 36);
-  if (citizens[8] && citizens[12]) adjustAffinity(citizens[8], citizens[12], 32);
+  // Warm neighborhood & community friendships
+  if (citizens[7] && citizens[11]) adjustAffinity(citizens[7], citizens[11], 36, 1, 8);
+  if (citizens[8] && citizens[12]) adjustAffinity(citizens[8], citizens[12], 32, 1, 7);
+  if (citizens[0] && citizens[3]) adjustAffinity(citizens[0], citizens[3], 34, 1, 6);
+  if (citizens[1] && citizens[4]) adjustAffinity(citizens[1], citizens[4], 38, 1, 7);
+  if (citizens[3] && citizens[9]) adjustAffinity(citizens[3], citizens[9], 44, 1, 9);
+  if (citizens[6] && citizens[10]) adjustAffinity(citizens[6], citizens[10], 30, 1, 6);
+  if (citizens[4] && citizens[13]) adjustAffinity(citizens[4], citizens[13], 36, 1, 8);
+  if (citizens[4] && citizens[14]) adjustAffinity(citizens[4], citizens[14], 34, 1, 7);
+  backfillFriendshipLists(citizens, 1);
 
   // Enrich initial life milestones so seed families, romances, divorces, and civic offices appear authentically in 'Tiểu sử'
   const addSeedMs = (
@@ -2339,6 +3392,9 @@ export function createInitialWorld(): WorldState {
     citizens,
     deceasedAncestors: [],
     activeFestival: SEASON_FESTIVALS[0],
+    fireworksTimer: 0,
+    fireworksBurstSeq: 0,
+    fireworksReason: '',
     logs: [
       makeLog(
         1,
@@ -2400,7 +3456,72 @@ export function createInitialWorld(): WorldState {
     nextNotificationId: 1,
     nextCitizenId: 17,
     nextElectionRound: 1,
+    humanNature: createInitialHumanNatureStats(),
   };
+
+  // Seed authentic human-nature edge cases so 3D emotion icons (angry, envious, greedy) & StatsTab immediately reflect real human complexity
+  const seedAngry = world.citizens.find((c) => c.age >= 18 && (c.flaws?.wrath ?? 0) >= 60) || world.citizens[3];
+  const seedGreedy =
+    world.citizens.find((c) => c.id !== seedAngry?.id && c.age >= 18 && (c.flaws?.greed ?? 0) >= 60) ||
+    world.citizens[2];
+  const seedEnvious =
+    world.citizens.find(
+      (c) => c.id !== seedAngry?.id && c.id !== seedGreedy?.id && c.age >= 18 && (c.flaws?.envy ?? 0) >= 60
+    ) || world.citizens[5];
+
+  if (seedAngry) {
+    if (seedAngry.flaws) seedAngry.flaws.wrath = Math.max(seedAngry.flaws.wrath, 76);
+    seedAngry.mood = Math.min(seedAngry.mood, 62);
+    seedAngry.dramaNote = 'Vừa lớn tiếng xô đẩy khi bất đồng chỗ neo thuyền ngoài bến cảng.';
+    setCitizenEmotion(
+      seedAngry,
+      'angry',
+      'Đang nóng mặt bực bội sau màn xô xát tranh chỗ làm việc buổi sáng.',
+      92,
+      world.day * 1440 + world.minuteOfDay
+    );
+    recordHumanNatureIncident(
+      world,
+      'violence',
+      seedAngry,
+      `${seedAngry.name} mất bình tĩnh xô đẩy đồng nghiệp ngoài bến cảng vì tranh chỗ neo thuyền.`
+    );
+  }
+  if (seedGreedy) {
+    if (seedGreedy.flaws) seedGreedy.flaws.greed = Math.max(seedGreedy.flaws.greed, 78);
+    seedGreedy.dramaNote = 'Đang lén nâng giá nông sản ngoài Chợ để gom thêm Đồng Nắng.';
+    setCitizenEmotion(
+      seedGreedy,
+      'greedy',
+      'Mắt sáng rực toan tính ép giá hàng hóa để tích trữ thật nhiều Đồng Nắng.',
+      90,
+      world.day * 1440 + world.minuteOfDay
+    );
+    recordHumanNatureIncident(
+      world,
+      'greed',
+      seedGreedy,
+      `${seedGreedy.name} âm thầm nâng giá bán ngoài Chợ cao hơn quy ước để gom thêm Đồng Nắng.`
+    );
+  }
+  if (seedEnvious) {
+    if (seedEnvious.flaws) seedEnvious.flaws.envy = Math.max(seedEnvious.flaws.envy, 78);
+    seedEnvious.mood = Math.min(seedEnvious.mood, 68);
+    seedEnvious.dramaNote = 'Khó chịu ra mặt khi thấy người khác giàu có và được cả làng ca ngợi.';
+    setCitizenEmotion(
+      seedEnvious,
+      'envious',
+      'Đang ghen tỵ âm ỉ khi thấy hàng xóm sung túc và liên tục được vinh danh.',
+      89,
+      world.day * 1440 + world.minuteOfDay
+    );
+    recordHumanNatureIncident(
+      world,
+      'envy',
+      seedEnvious,
+      `${seedEnvious.name} buông lời mỉa mai đầy đố kỵ trước thành công của người dẫn đầu làng.`
+    );
+  }
 
   // Early-morning citizens cast their first ballots naturally on their way to work
   [0, 1, 3, 5, 7].forEach((idx) => {
@@ -2442,12 +3563,67 @@ export function hydrateWorldState(raw: Partial<WorldState> | null | undefined): 
       }))
     : base.activeLaws;
 
+  const hydratedDay = typeof raw.day === 'number' ? raw.day : base.day;
   const safeCitizens: Citizen[] = raw.citizens.map((cit, idx) => {
     const id = typeof cit.id === 'number' ? cit.id : idx + 1;
-    const wealth = typeof cit.wealth === 'number' ? cit.wealth : 50;
+    const age = typeof cit.age === 'number' ? cit.age : 24;
+    const birthDay =
+      typeof cit.birthDay === 'number'
+        ? cit.birthDay
+        : hydratedDay - age * DAYS_PER_YEAR - (age > 0 ? id % DAYS_PER_YEAR : 0);
+    const repairedJob =
+      age <= 1
+        ? 'Em bé sơ sinh'
+        : age <= 4
+          ? 'Bé tập đi'
+          : cit.job || 'Nông dân';
+    const wealth = age <= 4 ? 0 : typeof cit.wealth === 'number' ? cit.wealth : 50;
+    const traits: CitizenPersonalityTraits =
+      cit.traits &&
+      typeof cit.traits === 'object' &&
+      typeof cit.traits.extraversion === 'number'
+        ? cit.traits
+        : generatePersonalityTraits(id, repairedJob, cit.personality || 'Ấm áp');
+    const flaws: HumanFlaws =
+      cit.flaws && typeof cit.flaws === 'object' && typeof cit.flaws.wrath === 'number'
+        ? cit.flaws
+        : generateHumanFlaws(id, age);
     return {
       ...cit,
       id,
+      birthDay,
+      flaws,
+      affairPartnerId: cit.affairPartnerId ?? null,
+      age,
+      stage: getLifeStage(age),
+      job: repairedJob,
+      traits,
+      skills:
+        cit.skills &&
+        typeof cit.skills === 'object' &&
+        typeof cit.skills.agriculture === 'number'
+          ? {
+              agriculture: Math.max(0, Math.min(100, cit.skills.agriculture)),
+              construction: Math.max(0, Math.min(100, cit.skills.construction)),
+              technology: Math.max(0, Math.min(100, cit.skills.technology)),
+              art: Math.max(0, Math.min(100, cit.skills.art)),
+            }
+          : computeInitialSkills(
+              id,
+              age,
+              repairedJob,
+              Array.isArray(cit.activityHistory) ? cit.activityHistory : []
+            ),
+      assignedSpecialization:
+        cit.assignedSpecialization === 'agriculture' ||
+        cit.assignedSpecialization === 'construction' ||
+        cit.assignedSpecialization === 'technology' ||
+        cit.assignedSpecialization === 'art'
+          ? cit.assignedSpecialization
+          : null,
+      trainingSessionsCount:
+        typeof cit.trainingSessionsCount === 'number' ? cit.trainingSessionsCount : 0,
+      aiDiaryDays: Array.isArray(cit.aiDiaryDays) ? cit.aiDiaryDays : [],
       homeName:
         cit.homeName ||
         (id % 2 === 0
@@ -2459,11 +3635,15 @@ export function hydrateWorldState(raw: Partial<WorldState> | null | undefined): 
       originLegend:
         cit.originLegend || ORIGIN_LEGENDS[(id - 1) % ORIGIN_LEGENDS.length],
       favoriteDish:
-        cit.favoriteDish || VALLEY_DISHES[(id - 1) % VALLEY_DISHES.length],
+        age <= 3
+          ? 'Sữa ấm & cháo yến mạch mật ong mềm'
+          : cit.favoriteDish || VALLEY_DISHES[(id - 1) % VALLEY_DISHES.length],
       musicTalent:
-        cit.musicTalent || MUSIC_TALENTS[(id - 1) % MUSIC_TALENTS.length],
+        age <= 3
+          ? 'Cười thích thú mỗi khi nghe cha mẹ hát ru'
+          : cit.musicTalent || MUSIC_TALENTS[(id - 1) % MUSIC_TALENTS.length],
       wealth,
-      economicTier: cit.economicTier || getEconomicTier(wealth),
+      economicTier: age <= 4 ? 'Đủ đầy' : cit.economicTier || getEconomicTier(wealth),
       griefTimer: typeof cit.griefTimer === 'number' ? cit.griefTimer : 0,
       emotionalNote:
         cit.emotionalNote || 'Bình yên và biết ơn nhịp sống thung lũng.',
@@ -2476,39 +3656,63 @@ export function hydrateWorldState(raw: Partial<WorldState> | null | undefined): 
         cit.relationships && typeof cit.relationships === 'object'
           ? { ...cit.relationships }
           : {},
+      friendshipList: Array.isArray(cit.friendshipList)
+        ? cit.friendshipList.map((f) => ({
+            ...f,
+            history: Array.isArray(f.history) ? f.history.map((h) => ({ ...h })) : undefined,
+          }))
+        : [],
       rivalId: cit.rivalId ?? null,
-      pet: cit.pet !== undefined ? cit.pet : null,
+      pet: age < 6 ? null : cit.pet !== undefined ? cit.pet : null,
       petBond:
-        typeof cit.petBond === 'number'
-          ? cit.petBond
-          : cit.pet
-            ? 74
-            : 0,
+        age < 6
+          ? 0
+          : typeof cit.petBond === 'number'
+            ? cit.petBond
+            : cit.pet
+              ? 74
+              : 0,
       petPlayTimer: typeof cit.petPlayTimer === 'number' ? cit.petPlayTimer : 0,
+      activity:
+        age <= 1
+          ? `Ngủ ngoan trong nôi ấm tại ${cit.homeName || 'tổ ấm'}`
+          : age <= 3 && !/(nôi|cha mẹ|bú sữa|tập đi|bi bô|hiên nhà|ngủ trưa)/i.test(String(cit.activity || ''))
+            ? `Tập đi những bước nhỏ bên hiên nhà ${cit.homeName || 'tổ ấm'}`
+            : cit.activity || 'Đang sinh hoạt tại thung lũng',
+      freeWillThought:
+        age <= 1
+          ? 'Thích hơi ấm quen thuộc của cha mẹ và ánh nắng dịu qua khung cửa.'
+          : age <= 3 && !/(cha mẹ|bướm|cỏ|sữa|bi bô|hiên|ngủ)/i.test(String(cit.freeWillThought || ''))
+            ? 'Tò mò ngắm hoa cỏ quanh sân và chạy lại nắm tay cha mẹ.'
+            : cit.freeWillThought || 'Hôm nay thật bình yên tại thung lũng.',
       dailyIntention:
-        cit.dailyIntention ||
-        `Sống trọn vẹn một ngày với công việc ${String(cit.job || 'Nông dân').toLowerCase()} và những người bạn trong thung lũng.`,
+        age <= 3
+          ? `Ngủ ngoan, chơi vui và lớn nhanh trong vòng tay cha mẹ tại ${cit.homeName || 'tổ ấm'}.`
+          : cit.dailyIntention ||
+            `Sống trọn vẹn một ngày với công việc ${String(repairedJob).toLowerCase()} và những người bạn trong thung lũng.`,
       diary:
         Array.isArray(cit.diary) && cit.diary.length > 0
           ? cit.diary
           : buildStarterDiary(
               id,
               cit.name || 'Cư dân',
-              cit.job || 'Nông dân',
+              repairedJob,
               cit.homeName || 'Tổ ấm thung lũng',
               cit.favoriteDish || VALLEY_DISHES[(id - 1) % VALLEY_DISHES.length],
               cit.musicTalent || MUSIC_TALENTS[(id - 1) % MUSIC_TALENTS.length],
-              cit.pet ?? null
+              age < 6 ? null : cit.pet ?? null,
+              age
             ),
       activityHistory:
         Array.isArray(cit.activityHistory) && cit.activityHistory.length > 0
           ? cit.activityHistory
           : buildStarterActivityHistory(
               id,
-              cit.job || 'Nông dân',
+              repairedJob,
               cit.homeName || 'Tổ ấm thung lũng',
               cit.favoriteDish || VALLEY_DISHES[(id - 1) % VALLEY_DISHES.length],
-              cit.pet ?? null
+              age < 6 ? null : cit.pet ?? null,
+              age
             ),
       emotion:
         cit.emotion && typeof cit.emotion === 'object' && cit.emotion.type
@@ -2535,6 +3739,7 @@ export function hydrateWorldState(raw: Partial<WorldState> | null | undefined): 
       memories: Array.isArray(cit.memories) ? cit.memories : [],
       parents: Array.isArray(cit.parents) ? cit.parents : [],
       parentIds: Array.isArray(cit.parentIds) ? cit.parentIds : [],
+      siblingIds: Array.isArray(cit.siblingIds) ? cit.siblingIds : [],
       childrenIds: Array.isArray(cit.childrenIds) ? cit.childrenIds : [],
       marriageHistory: Array.isArray(cit.marriageHistory)
         ? cit.marriageHistory
@@ -2567,6 +3772,15 @@ export function hydrateWorldState(raw: Partial<WorldState> | null | undefined): 
     }
   }
 
+  const safeDeceased: DeceasedAncestor[] = Array.isArray(raw.deceasedAncestors)
+    ? raw.deceasedAncestors.map((a) => ({
+        ...a,
+        siblingIds: Array.isArray(a.siblingIds) ? [...a.siblingIds] : [],
+      }))
+    : [];
+  syncFamilySiblingLinks(safeCitizens, safeDeceased);
+  backfillFriendshipLists(safeCitizens, hydratedDay);
+
   const seasonIdx = typeof raw.seasonIndex === 'number' ? raw.seasonIndex % 4 : base.seasonIndex;
 
   return {
@@ -2577,8 +3791,21 @@ export function hydrateWorldState(raw: Partial<WorldState> | null | undefined): 
     currentElection: safeElection,
     activeLaws: safeLaws,
     citizens: safeCitizens,
-    deceasedAncestors: Array.isArray(raw.deceasedAncestors) ? raw.deceasedAncestors : [],
+    deceasedAncestors: safeDeceased,
     activeFestival: raw.activeFestival ?? SEASON_FESTIVALS[seasonIdx],
+    fireworksTimer: typeof raw.fireworksTimer === 'number' ? Math.max(0, raw.fireworksTimer) : 0,
+    fireworksBurstSeq: typeof raw.fireworksBurstSeq === 'number' ? raw.fireworksBurstSeq : 0,
+    fireworksReason: typeof raw.fireworksReason === 'string' ? raw.fireworksReason : '',
+    humanNature:
+      raw.humanNature && typeof raw.humanNature === 'object'
+        ? {
+            ...createInitialHumanNatureStats(),
+            ...raw.humanNature,
+            recentIncidents: Array.isArray(raw.humanNature.recentIncidents)
+              ? raw.humanNature.recentIncidents
+              : [],
+          }
+        : base.humanNature,
     logs: Array.isArray(raw.logs) ? raw.logs : base.logs,
     socialFeed:
       Array.isArray(raw.socialFeed) && raw.socialFeed.length > 0
@@ -2619,10 +3846,94 @@ function decideFreeWillAction(cit: Citizen, world: WorldState) {
   if (typeof cit.griefTimer !== 'number') cit.griefTimer = 0;
   if (!cit.emotionalNote) cit.emotionalNote = 'Bình yên và biết ơn nhịp sống thung lũng.';
   if (cit.pet === undefined) cit.pet = null;
+  if (!cit.traits) {
+    cit.traits = generatePersonalityTraits(cit.id, cit.job, cit.personality);
+  }
 
   const hour = (world.minuteOfDay / 60) % 24;
   const quietLaw = hasLaw(world, 'quiet_night');
-  const isCurfew = quietLaw ? hour >= 22 || hour < 5.5 : hour >= 22.5 || hour < 5.5;
+  // Age-realistic circadian sleep schedule: children & elders rest earlier, youth stay up a bit later
+  const sleepStart =
+    cit.stage === 'Trẻ em' || cit.stage === 'Cao tuổi'
+      ? 20.75
+      : quietLaw
+        ? 22
+        : cit.stage === 'Thanh niên'
+          ? 23.0
+          : 22.25;
+  const isCurfew = hour >= sleepStart || hour < 5.5;
+
+  // 0. Authentic Infant & Toddler Behavior (ages 0–3 never act like adults, never cook/work/vote alone!)
+  if (cit.age <= 3) {
+    const babyHome =
+      cit.id % 2 === 0
+        ? LANDMARKS.find((l) => l.id === 'homes_west')!
+        : LANDMARKS.find((l) => l.id === 'homes_east')!;
+    const livingParent =
+      (cit.parentIds || [])
+        .map((pid) => world.citizens.find((p) => p.id === pid))
+        .find((p): p is Citizen => Boolean(p)) || null;
+
+    if (cit.isSick) {
+      const clinic = LANDMARKS.find((l) => l.id === 'clinic')!;
+      cit.targetGx = clinic.gx + (Math.random() - 0.5) * 0.8;
+      cit.targetGy = clinic.gy + (Math.random() - 0.5) * 0.8;
+      cit.activity = 'Được cha mẹ bế khám tại Trạm Y Tế Thảo Mộc';
+      cit.freeWillThought = 'Bé hơi ấm trán, nằm ngoan trong lòng cha mẹ để bác sĩ chăm sóc.';
+      return;
+    }
+
+    if (cit.age <= 1) {
+      // Newborn / infant (0-1): stays cozy at home cradle or right beside a parent
+      const anchorGx = livingParent && Math.random() < 0.45 ? livingParent.gx : babyHome.gx;
+      const anchorGy = livingParent && Math.random() < 0.45 ? livingParent.gy : babyHome.gy;
+      cit.targetGx = anchorGx + (Math.random() - 0.5) * 0.55;
+      cit.targetGy = anchorGy + (Math.random() - 0.5) * 0.55;
+      cit.hunger = Math.min(100, cit.hunger + 18);
+      cit.energy = Math.min(100, cit.energy + 16);
+      cit.mood = Math.min(100, Math.max(82, cit.mood + 3));
+      if (isCurfew || hour >= 12 && hour < 14.5 || Math.random() < 0.48) {
+        cit.activity = `Ngủ ngoan trong nôi ấm tại ${cit.homeName}`;
+        cit.freeWillThought = 'Giấc ngủ êm ái trong mùi nắng mới và lời hát ru dịu dàng của cha mẹ.';
+      } else if (livingParent && Math.random() < 0.55) {
+        cit.activity = `Cười toe toét trong vòng tay ${livingParent.name}`;
+        cit.freeWillThought = 'Mắt tròn xoe ngắm khuôn mặt hiền hậu của cha mẹ và đôi bàn tay ấm áp.';
+      } else {
+        cit.activity = `Tập lẫy & ngắm nắng qua cửa sổ tại ${cit.homeName}`;
+        cit.freeWillThought = 'Bàn tay bé xíu vươn lên chạm tia nắng vàng nhảy múa trên nôi.';
+      }
+      return;
+    }
+
+    // Toddler (2-3): indoors when sleeping/napping, or toddling gently right beside home/parent
+    const isToddlerSleep = isCurfew || (hour >= 12.5 && hour < 14);
+    const anchorGx = isToddlerSleep
+      ? babyHome.gx
+      : livingParent && Math.random() < 0.55
+        ? livingParent.gx
+        : babyHome.gx;
+    const anchorGy = isToddlerSleep
+      ? babyHome.gy
+      : livingParent && Math.random() < 0.55
+        ? livingParent.gy
+        : babyHome.gy;
+    const spread = isToddlerSleep ? 0.25 : 1.05;
+    cit.targetGx = anchorGx + (Math.random() - 0.5) * spread;
+    cit.targetGy = anchorGy + (Math.random() - 0.5) * spread;
+    cit.hunger = Math.min(100, cit.hunger + 15);
+    cit.energy = isCurfew ? Math.min(100, cit.energy + 25) : Math.max(45, cit.energy);
+    if (isToddlerSleep) {
+      cit.activity = `Ngủ trưa ngon lành bên cha mẹ tại ${cit.homeName}`;
+      cit.freeWillThought = 'Ôm chú gấu bông vải chìm vào giấc ngủ ngọt ngào.';
+    } else if (livingParent && Math.random() < 0.55) {
+      cit.activity = `Chập chững bước theo ${livingParent.name} & bi bô gọi`;
+      cit.freeWillThought = 'Bước chân nhỏ xíu lon ton bám theo cha mẹ, thấy bông hoa nào cũng reo vui.';
+    } else {
+      cit.activity = `Chơi xếp khối gỗ ngoài sân ${cit.homeName}`;
+      cit.freeWillThought = 'Xếp những khối gỗ màu thật cao rồi cười khanh khách mỗi lần đổ xuống.';
+    }
+    return;
+  }
 
   // 1. Health care first
   if (cit.isSick) {
@@ -2665,8 +3976,9 @@ function decideFreeWillAction(cit: Citizen, world: WorldState) {
       return;
     }
 
-    cit.targetGx = home.gx + (Math.random() - 0.5) * 1.8;
-    cit.targetGy = home.gy + (Math.random() - 0.5) * 1.8;
+    // Keep sleeping citizens tucked right inside their house footprint instead of standing out in the yard
+    cit.targetGx = home.gx + (Math.random() - 0.5) * 0.28;
+    cit.targetGy = home.gy + (Math.random() - 0.5) * 0.28;
     // Record a fresh vivid sleep dream during deep night rest!
     if (Math.random() < 0.45) {
       cit.lastDream =
@@ -2739,8 +4051,8 @@ function decideFreeWillAction(cit: Citizen, world: WorldState) {
 
   // 3D. Genuine Mid-Day Fatigue Recovery — tired citizens actually pause to rest instead of working robotically!
   if (cit.energy < 36 && hour >= 10 && hour < 19) {
-    cit.targetGx = homeSpot.gx + (Math.random() - 0.5) * 1.5;
-    cit.targetGy = homeSpot.gy + (Math.random() - 0.5) * 1.5;
+    cit.targetGx = homeSpot.gx + (Math.random() - 0.5) * 0.28;
+    cit.targetGy = homeSpot.gy + (Math.random() - 0.5) * 0.28;
     cit.activity = `Nghỉ trưa & pha trà thảo mộc lấy lại sức tại ${cit.homeName}`;
     cit.freeWillThought =
       'Làm việc nãy giờ cũng thấm mệt rồi, mình về nhà chợp mắt và uống chén trà ấm cho khỏe khoắn lại.';
@@ -2767,7 +4079,7 @@ function decideFreeWillAction(cit: Citizen, world: WorldState) {
       cit.activity = `Tìm gặp bạn thân ${bestFriend.name} để tâm sự sẻ chia`;
       cit.freeWillThought = `Trong lòng đang có chút nặng nề, mình muốn ghé nói chuyện với ${bestFriend.name} để thấy ấm áp hơn.`;
       cit.mood = Math.min(100, cit.mood + 9);
-      adjustAffinity(cit, bestFriend, 4);
+      adjustAffinity(cit, bestFriend, 4, world.day);
       return;
     }
   }
@@ -2890,7 +4202,7 @@ function decideFreeWillAction(cit: Citizen, world: WorldState) {
           `Tự nguyện gửi tặng ${gift} Đồng Nắng để đỡ đần người hàng xóm ${strugglingNeighbor.name}, thắt chặt nghĩa tình trong thung lũng.`,
           'joyful'
         );
-        adjustAffinity(cit, strugglingNeighbor, 14);
+        adjustAffinity(cit, strugglingNeighbor, 14, world.day);
         pushSocialEvent(world, {
           kind: 'kindness',
           title: `${cit.name} sẻ chia cùng ${strugglingNeighbor.name}`,
@@ -2935,10 +4247,466 @@ function decideFreeWillAction(cit: Citizen, world: WorldState) {
         'Túi tiền còn ít nên mình tranh thủ nhận thêm việc tại Nhà Kính và Chợ, cố gắng tích cóp từng chút một.';
       return;
     }
+
+    // 4B-2. Raw Human Flaws in Solo Daily Life (Greed, Sloth, Gluttony, Pride, Envy)
+    const flaws = cit.flaws || generateHumanFlaws(cit.id, cit.age);
+    cit.flaws = flaws;
+    const nowMin = Math.round(world.day * 1440 + world.minuteOfDay);
+
+    // Greed: hoarding & profiteering at Market
+    if (cit.age >= 15 && flaws.greed >= 58 && Math.random() < (flaws.greed - 45) * 0.0042) {
+      const mkt = LANDMARKS.find((l) => l.id === 'market')!;
+      cit.targetGx = mkt.gx + (Math.random() - 0.5) * 1.8;
+      cit.targetGy = mkt.gy + (Math.random() - 0.5) * 1.8;
+      cit.wealth = Math.min(160, cit.wealth + 10);
+      cit.economicTier = getEconomicTier(cit.wealth);
+      cit.lawCompliance = Math.max(30, cit.lawCompliance - 5);
+      world.harmony = Math.max(35, Math.round(world.harmony - 1));
+      cit.activity = 'Lén nâng giá nông sản & tích trữ Đồng Nắng ngoài Chợ';
+      cit.freeWillThought = 'Ai dại gì chia đều! Cứ găm hàng đẩy giá lên cao mới mau giàu được.';
+      cit.dramaNote = 'Vừa cố tình nâng giá bán ngoài Chợ để gom thêm Đồng Nắng.';
+      setCitizenEmotion(
+        cit,
+        'greedy',
+        'Đang hả hê toan tính gom thêm Đồng Nắng bằng cách đẩy giá ngoài Chợ.',
+        90,
+        nowMin
+      );
+      recordSpeech(world, cit, 'Hàng hiếm rồi, giá hôm nay tăng gấp rưỡi, mua được thì mua!', 4.4);
+      recordHumanNatureIncident(
+        world,
+        'greed',
+        cit,
+        `${cit.name} lén nâng giá bán & găm hàng ngoài Chợ để tích trữ thêm Đồng Nắng.`
+      );
+      return;
+    }
+
+    // Sloth: skipping work shifts & leaning on communal food stock
+    if (cit.age >= 15 && flaws.sloth >= 58 && hour >= 8 && hour < 17 && Math.random() < (flaws.sloth - 45) * 0.0045) {
+      const lounge = LANDMARKS.find((l) => l.id === 'plaza')!;
+      cit.targetGx = lounge.gx + (Math.random() - 0.5) * 3.0;
+      cit.targetGy = lounge.gy + (Math.random() - 0.5) * 3.0;
+      cit.energy = Math.min(100, cit.energy + 12);
+      cit.lawCompliance = Math.max(35, cit.lawCompliance - 3);
+      world.foodStock = Math.max(20, world.foodStock - 1.5);
+      cit.activity = 'Trốn việc ngồi ườn hóng gió & ăn ké Kho Chung';
+      cit.freeWillThought = 'Làm chi cho cực thân, Kho Chung vẫn còn đầy cơm đó thôi, cứ nằm nghỉ đã!';
+      cit.dramaNote = 'Trốn ca làm việc để ngồi ườn ngoài Quảng Trường.';
+      recordHumanNatureIncident(
+        world,
+        'sloth',
+        cit,
+        `${cit.name} bỏ ca làm việc, nằm ườn hóng gió và ỷ lại vào Kho Chung của làng.`
+      );
+      return;
+    }
+
+    // Gluttony: sneaking extra portions from food stock
+    if (cit.age >= 8 && flaws.gluttony >= 60 && Math.random() < (flaws.gluttony - 45) * 0.004) {
+      const foodSpot = LANDMARKS.find((l) => l.id === 'market')!;
+      cit.targetGx = foodSpot.gx + (Math.random() - 0.5) * 2.0;
+      cit.targetGy = foodSpot.gy + (Math.random() - 0.5) * 2.0;
+      world.foodStock = Math.max(15, world.foodStock - 3.5);
+      cit.hunger = Math.max(0, cit.hunger - 35);
+      cit.energy = Math.max(15, cit.energy - 5);
+      cit.mood = Math.min(100, cit.mood + 5);
+      cit.activity = 'Ăn uống vô độ & lén lấy thêm phần bánh ngon ở Chợ';
+      cit.freeWillThought = 'No rồi nhưng món kia thơm quá, cứ ăn thêm hai suất nữa cho đã miệng!';
+      cit.dramaNote = 'Vừa ăn quá trớn và lén lấy thêm phần từ kho lương thực.';
+      recordHumanNatureIncident(
+        world,
+        'gluttony',
+        cit,
+        `${cit.name} tham ăn lấy liền nhiều suất lương thực dù không hề đói.`
+      );
+      return;
+    }
+
+    // Envy: resenting richer or top-ranked citizens
+    if (cit.age >= 15 && flaws.envy >= 60 && Math.random() < (flaws.envy - 45) * 0.0042) {
+      const richer = world.citizens.find(
+        (other) => other.id !== cit.id && (other.wealth > cit.wealth + 18 || other.civicOffice !== null)
+      );
+      if (richer) {
+        const plaza = LANDMARKS.find((l) => l.id === 'plaza')!;
+        cit.targetGx = plaza.gx + (Math.random() - 0.5) * 2.6;
+        cit.targetGy = plaza.gy + (Math.random() - 0.5) * 2.6;
+        cit.mood = Math.max(25, cit.mood - 6);
+        adjustAffinity(cit, richer, -8, world.day);
+        cit.activity = `Lầm bầm so bì & đố kỵ với thành công của ${richer.name}`;
+        cit.freeWillThought = `Tại sao ${richer.name} lúc nào cũng được ưu ái và giàu hơn mình? Thật bất công!`;
+        cit.dramaNote = `Đang nuôi lòng đố kỵ, soi mói thành tích của ${richer.name}.`;
+        setCitizenEmotion(
+          cit,
+          'envious',
+          `Đang ghen tỵ gay gắt khi thấy ${richer.name} sung túc và nổi bật hơn mình.`,
+          91,
+          nowMin
+        );
+        recordSpeech(world, cit, `Hừ, ${richer.name} chẳng qua gặp may thôi chứ giỏi giang gì đâu!`, 4.4);
+        recordHumanNatureIncident(
+          world,
+          'envy',
+          cit,
+          `${cit.name} so bì và buông lời đố kỵ sau lưng ${richer.name}.`,
+          richer
+        );
+        return;
+      }
+    }
+
+    // Pride: arrogant boasting at the Plaza
+    if (cit.age >= 15 && flaws.pride >= 62 && Math.random() < (flaws.pride - 48) * 0.004) {
+      const plaza = LANDMARKS.find((l) => l.id === 'plaza')!;
+      cit.targetGx = plaza.gx + (Math.random() - 0.5) * 2.2;
+      cit.targetGy = plaza.gy + (Math.random() - 0.5) * 2.2;
+      cit.mood = Math.min(100, cit.mood + 4);
+      cit.activity = 'Khoe khoang tài năng & lên mặt dạy đời giữa Quảng Trường';
+      cit.freeWillThought = 'Cả cái thung lũng này không có đầu óc xuất chúng như mình thì làm sao khá nổi!';
+      cit.dramaNote = 'Vừa huênh hoang khoe khoang, tỏ vẻ tự cao tự đại trước bà con.';
+      recordSpeech(world, cit, 'Mọi người nhìn tôi mà học hỏi, ở đây mấy ai sánh kịp tầm nhìn của tôi!', 4.5);
+      recordHumanNatureIncident(
+        world,
+        'pride',
+        cit,
+        `${cit.name} lên mặt khoe khoang, tỏ thái độ tự cao tự đại giữa Quảng Trường.`
+      );
+      return;
+    }
   }
 
-  // 5. Free-will leisure, Pet Care, Livestock & Social choice during daytime
-  if (hour >= 8 && hour < 18 && Math.random() < 0.28) {
+  // 4C. Distinct Age-Group Autonomous Behaviors (Trẻ em, Thanh niên, Trưởng thành, Cao tuổi)
+  if (hour >= 6 && hour < 21) {
+    // 1. Trẻ em (4–14): energetic afternoon outdoor play, exploring nature & playing with friends
+    if (cit.stage === 'Trẻ em' && hour >= 13.5 && Math.random() < 0.44) {
+      const playSpot =
+        Math.random() < 0.6
+          ? LANDMARKS.find((l) => l.id === 'plaza')!
+          : LANDMARKS.find((l) => l.id === 'school')!;
+      cit.targetGx = playSpot.gx + (Math.random() - 0.5) * 2.5;
+      cit.targetGy = playSpot.gy + (Math.random() - 0.5) * 2.5;
+      cit.mood = Math.min(100, cit.mood + 8);
+      cit.energy = Math.max(20, cit.energy - 6);
+      cit.activity =
+        Math.random() < 0.5
+          ? 'Chạy nhảy đuổi bướm & chơi trốn tìm cùng bạn nhỏ'
+          : 'Gấp thuyền giấy & khám phá thiên nhiên quanh Quảng Trường';
+      cit.freeWillThought =
+        'Tan học rồi! Trời mát quá, chạy ra chơi cùng các bạn cho thỏa thích!';
+      return;
+    }
+
+    // 2. Thanh niên (15–25): curious innovation apprenticeship, vibrant social hangouts & exploration
+    if (cit.stage === 'Thanh niên' && Math.random() < 0.24) {
+      const goExplore = Math.random() < 0.52;
+      const spot = goExplore
+        ? LANDMARKS.find((l) => l.id === 'lab')!
+        : LANDMARKS.find((l) => l.id === 'plaza')!;
+      cit.targetGx = spot.gx + (Math.random() - 0.5) * 2.1;
+      cit.targetGy = spot.gy + (Math.random() - 0.5) * 2.1;
+      if (goExplore) {
+        world.knowledgePoints += 1.2;
+        cit.activity = 'Học nghề xanh & thử nghiệm sáng chế trẻ tại Viện Sáng Chế';
+        cit.freeWillThought =
+          'Tuổi trẻ phải dám thử những ý tưởng mới để đưa thung lũng tiến xa hơn!';
+      } else {
+        cit.mood = Math.min(100, cit.mood + 7);
+        cit.activity = 'Tụ họp bạn trẻ ca hát & bàn chuyện ước mơ tại Quảng Trường';
+        cit.freeWillThought =
+          'Gặp gỡ bạn bè cùng trang lứa chia sẻ dự định tương lai thấy tràn đầy năng lượng!';
+      }
+      return;
+    }
+
+    // 3. Trưởng thành (26–59): devoted parents checking in on young kids & managing household life
+    if (cit.stage === 'Trưởng thành' && (cit.childrenIds || []).length > 0 && Math.random() < 0.18) {
+      const youngChild = (cit.childrenIds || [])
+        .map((cid) => world.citizens.find((ch) => ch.id === cid))
+        .find((ch) => ch && ch.age <= 6);
+      if (youngChild) {
+        cit.targetGx = youngChild.gx + (Math.random() - 0.5) * 0.9;
+        cit.targetGy = youngChild.gy + (Math.random() - 0.5) * 0.9;
+        cit.mood = Math.min(100, cit.mood + 6);
+        youngChild.mood = Math.min(100, youngChild.mood + 6);
+        cit.activity = `Về thăm & chăm sóc con nhỏ ${youngChild.name} tại tổ ấm`;
+        cit.freeWillThought = `Dù bận việc cộng đồng nhưng vẫn phải ghé xem bé ${youngChild.name} ăn ngủ có ngoan không.`;
+        return;
+      }
+    }
+
+    // 4. Cao tuổi (60+): morning gentle Tai Chi, midday porch tea rest, afternoon storytelling & mentoring youth
+    if (cit.stage === 'Cao tuổi' && Math.random() < 0.38) {
+      if (hour < 10) {
+        const spot = LANDMARKS.find((l) => l.id === 'plaza')!;
+        cit.targetGx = spot.gx + (Math.random() - 0.5) * 2.2;
+        cit.targetGy = spot.gy + (Math.random() - 0.5) * 2.2;
+        cit.health = Math.min(100, cit.health + 5);
+        cit.mood = Math.min(100, cit.mood + 5);
+        cit.activity = 'Chống gậy tản bộ dưỡng sinh & hít thở nắng sớm';
+        cit.freeWillThought =
+          'Sáng sớm ra Quảng Trường vận động nhẹ nhàng, hít khí trời trong lành thấy gân cốt khoan khoái hẳn.';
+        return;
+      }
+      if (hour >= 11.5 && hour < 14.5) {
+        cit.targetGx = homeSpot.gx + (Math.random() - 0.5) * 0.28;
+        cit.targetGy = homeSpot.gy + (Math.random() - 0.5) * 0.28;
+        cit.energy = Math.min(100, cit.energy + 22);
+        cit.activity = `Pha trà thảo mộc & nghỉ trưa an nhiên tại ${cit.homeName}`;
+        cit.freeWillThought =
+          'Có tuổi rồi nên nghỉ trưa một giấc ngắn bên tách trà ấm để chiều còn kể chuyện cho bọn trẻ.';
+        return;
+      }
+      const mentorSpot =
+        Math.random() < 0.55
+          ? LANDMARKS.find((l) => l.id === 'school')!
+          : LANDMARKS.find((l) => l.id === 'plaza')!;
+      cit.targetGx = mentorSpot.gx + (Math.random() - 0.5) * 1.8;
+      cit.targetGy = mentorSpot.gy + (Math.random() - 0.5) * 1.8;
+      world.knowledgePoints += 0.9;
+      cit.mood = Math.min(100, cit.mood + 6);
+      cit.activity = 'Kể chuyện xưa & truyền kinh nghiệm sống cho lớp trẻ thung lũng';
+      cit.freeWillThought =
+        'Truyền lại những bài học cả đời cho tụi nhỏ là niềm vui lớn nhất của tuổi xế chiều.';
+      return;
+    }
+  }
+
+  // 5. Free-will leisure, Specialization Practice, Coding/Computer, Smartphone, Crafting, Art, Pet Care & Social choice during daytime!
+  const traits = cit.traits || { extraversion: 55, optimism: 60, ambition: 50 };
+
+  // 5.0 Assigned Specialization Practice (citizens naturally dedicate time to their assigned specialization)
+  if (
+    cit.assignedSpecialization &&
+    hour >= 7.5 &&
+    hour < 20.5 &&
+    cit.age >= 5 &&
+    cit.energy >= 28 &&
+    Math.random() < 0.25
+  ) {
+    const profile = SPECIALIZATION_PROFILES[cit.assignedSpecialization];
+    const lm = LANDMARKS.find((l) => l.id === profile.landmarkId) || LANDMARKS[3];
+    cit.targetGx = lm.gx + (Math.random() - 0.5) * 1.8;
+    cit.targetGy = lm.gy + (Math.random() - 0.5) * 1.8;
+    cit.activity = profile.trainingActivity;
+    cit.freeWillThought = profile.trainingThought;
+    if (cit.assignedSpecialization === 'technology') {
+      world.knowledgePoints += 1.4;
+    } else if (cit.assignedSpecialization === 'agriculture') {
+      world.foodStock = Math.min(999, world.foodStock + 2);
+    } else if (cit.assignedSpecialization === 'art') {
+      cit.mood = Math.min(100, cit.mood + 4);
+    } else {
+      cit.wealth = Math.min(160, cit.wealth + 4);
+      cit.economicTier = getEconomicTier(cit.wealth);
+    }
+    return;
+  }
+
+  // 5.0B Daily Transportation Life — Driving cars on the valley boulevard, flying at the Airport, or sailing from the Harbor
+  if (hour >= 7 && hour < 20.5 && cit.age >= 16 && cit.energy >= 30 && Math.random() < 0.11) {
+    const modeRoll = Math.random();
+    if (modeRoll < 0.36) {
+      // Valley Airport Terminal plaza (spacious coastal peninsula)
+      cit.targetGx = 7.3 + (Math.random() - 0.5) * 1.4;
+      cit.targetGy = 19.2 + (Math.random() - 0.5) * 0.7;
+      cit.mood = Math.min(100, cit.mood + 6);
+      cit.wealth = Math.min(160, cit.wealth + 4);
+      cit.economicTier = getEconomicTier(cit.wealth);
+      cit.activity = 'Lái máy bay ngắm cảnh & kiểm tra đường băng tại Sân Bay Thung Lũng';
+      cit.freeWillThought =
+        'Lên buồng lái cất cánh lượn một vòng trên bầu trời thung lũng, nhìn xuống mái nhà và vịnh xanh thật tuyệt!';
+      return;
+    }
+    if (modeRoll < 0.72) {
+      // Grand Harbor Quay promenade (spacious eastern bayfront)
+      cit.targetGx = 18.0 + (Math.random() - 0.5) * 0.8;
+      cit.targetGy = 10.9 + (Math.random() - 0.5) * 1.2;
+      cit.mood = Math.min(100, cit.mood + 6);
+      cit.wealth = Math.min(160, cit.wealth + 4);
+      cit.economicTier = getEconomicTier(cit.wealth);
+      cit.activity = 'Lái tàu dạo vịnh & chuyển hàng tại Bến Tàu Vịnh Xanh';
+      cit.freeWillThought =
+        'Ra bến tàu nổ máy rẽ sóng quanh vịnh biển, gió mát lồng lộng và nước xanh trong vắt!';
+      return;
+    }
+    // Scenic car drive along the spacious outer ring boulevard
+    cit.targetGx = 14.5 + (Math.random() - 0.5) * 1.2;
+    cit.targetGy = 16.4 + (Math.random() - 0.5) * 1.0;
+    cit.mood = Math.min(100, cit.mood + 5);
+    cit.activity = 'Lái xe ô tô dạo quanh đại lộ nhựa của Thung Lũng';
+    cit.freeWillThought =
+      'Đường nhựa mới rộng thoáng qua cầu sông chạy êm ru, lái xe một vòng thăm thú khắp làng thật tiện!';
+    return;
+  }
+
+  // 5A. Autonomous Coding on Computers, Using Smartphones, Workshop Crafting & Fine Art (ages >= 12)
+  if (hour >= 7.5 && hour < 21 && cit.age >= 12 && Math.random() < 0.24) {
+    const rollModern = Math.random();
+    const phoneUnlocked = hasTech(world, 'valley_phone');
+    if (
+      rollModern < 0.34 &&
+      (cit.job === 'Nhà sáng chế' ||
+        cit.job === 'Giáo viên' ||
+        cit.stage === 'Thanh niên' ||
+        cit.values.innovation >= 54 ||
+        traits.ambition >= 58)
+    ) {
+      const codeSpot =
+        Math.random() < 0.65
+          ? LANDMARKS.find((l) => l.id === 'lab')!
+          : homeSpot;
+      cit.targetGx = codeSpot.gx + (Math.random() - 0.5) * 1.6;
+      cit.targetGy = codeSpot.gy + (Math.random() - 0.5) * 1.6;
+      world.knowledgePoints += 1.6;
+      cit.wealth = Math.min(160, cit.wealth + 5);
+      cit.economicTier = getEconomicTier(cit.wealth);
+      const codeTasks = [
+        {
+          act: 'Viết code tối ưu lưới điện mặt trời trên máy tính tại Viện Sáng Chế',
+          thought: 'Sửa xong thuật toán điều phối pin năng lượng mặt trời trên máy tính, điện sạch ổn định hơn hẳn!',
+        },
+        {
+          act: 'Dùng máy tính lập trình cảm biến tưới tiêu tự động cho Nhà Kính',
+          thought: 'Gõ vài dòng code tự động đo độ ẩm đất giúp bà con nông dân đỡ vất vả hơn nhiều.',
+        },
+        {
+          act: 'Viết code mô phỏng thời tiết & vẽ bản vẽ kỹ thuật trên máy tính',
+          thought: 'Chạy thử mô hình dự báo mưa gió trên máy tính để cả thung lũng chủ động mùa màng.',
+        },
+      ];
+      const pick = codeTasks[Math.floor(Math.random() * codeTasks.length)];
+      cit.activity = pick.act;
+      cit.freeWillThought = pick.thought;
+      return;
+    }
+
+    if (rollModern < (phoneUnlocked ? 0.64 : 0.56)) {
+      const phoneSpot =
+        Math.random() < 0.5
+          ? LANDMARKS.find((l) => l.id === 'plaza')!
+          : Math.random() < 0.5
+            ? LANDMARKS.find((l) => l.id === 'market')!
+            : homeSpot;
+      cit.targetGx = phoneSpot.gx + (Math.random() - 0.5) * 2.0;
+      cit.targetGy = phoneSpot.gy + (Math.random() - 0.5) * 2.0;
+      cit.mood = Math.min(100, cit.mood + 5);
+      const phoneTasks = [
+        {
+          act: 'Nhắn tin điện thoại hẹn bạn bè & cập nhật bảng tin thung lũng',
+          thought: 'Mở điện thoại nhắn vài dòng hỏi thăm bạn bè xem tối nay có ra Quảng Trường nghe nhạc không.',
+        },
+        {
+          act: 'Gọi điện thoại trò chuyện với người thân & xem lịch thời tiết',
+          thought: 'Có chiếc điện thoại cầm tay tiện thật, đi đâu cũng gọi hỏi thăm gia đình được ngay.',
+        },
+        {
+          act: 'Dùng điện thoại chụp ảnh hoa cỏ & ghi chú ý tưởng mới',
+          thought: 'Lưu lại khoảnh khắc nắng chiều trên sông bằng điện thoại để tối chia sẻ với cả xóm.',
+        },
+      ];
+      const pick = phoneTasks[Math.floor(Math.random() * phoneTasks.length)];
+      cit.activity = pick.act;
+      cit.freeWillThought = pick.thought;
+      return;
+    }
+
+    if (rollModern < 0.8) {
+      const craftSpot =
+        Math.random() < 0.5
+          ? LANDMARKS.find((l) => l.id === 'lab')!
+          : LANDMARKS.find((l) => l.id === 'market')!;
+      cit.targetGx = craftSpot.gx + (Math.random() - 0.5) * 1.8;
+      cit.targetGy = craftSpot.gy + (Math.random() - 0.5) * 1.8;
+      cit.wealth = Math.min(160, cit.wealth + 6);
+      cit.economicTier = getEconomicTier(cit.wealth);
+      const craftTasks = [
+        {
+          act: 'Chế tạo dụng cụ gỗ & lắp ráp khung pin mặt trời bằng búa cờ-lê',
+          thought: 'Tự tay gia công khung đỡ thật chắc chắn, vừa bền vừa thân thiện với môi trường.',
+        },
+        {
+          act: 'Đóng bàn ghế gỗ & gia cố lan can cầu dân sinh ven sông',
+          thought: 'Sửa lại mấy thanh gỗ lung lay để người lớn tuổi và trẻ nhỏ qua cầu an toàn hơn.',
+        },
+      ];
+      const pick = craftTasks[Math.floor(Math.random() * craftTasks.length)];
+      cit.activity = pick.act;
+      cit.freeWillThought = pick.thought;
+      return;
+    }
+
+    // Artistic painting / crafting
+    const artSpot =
+      Math.random() < 0.5
+        ? LANDMARKS.find((l) => l.id === 'plaza')!
+        : LANDMARKS.find((l) => l.id === 'school')!;
+    cit.targetGx = artSpot.gx + (Math.random() - 0.5) * 2.2;
+    cit.targetGy = artSpot.gy + (Math.random() - 0.5) * 2.2;
+    cit.mood = Math.min(100, cit.mood + 7);
+    cit.activity =
+      Math.random() < 0.55
+        ? 'Vẽ tranh màu nước & ký họa phong cảnh thung lũng'
+        : 'Chạm khắc gỗ mỹ nghệ & trang trí đèn lồng nghệ thuật';
+    cit.freeWillThought =
+      'Ánh sáng hôm nay lên màu đẹp quá, cầm cọ phác thảo một bức tranh lưu giữ vẻ bình yên của làng!';
+    return;
+  }
+
+  // Ambitious citizens take extra work/innovation shifts more often; contented citizens savor leisure more
+  if (
+    hour >= 8 &&
+    hour < 18 &&
+    cit.stage !== 'Trẻ em' &&
+    traits.ambition >= 64 &&
+    cit.energy >= 45 &&
+    Math.random() < 0.14 + (traits.ambition - 64) * 0.004
+  ) {
+    const lab = LANDMARKS.find((l) => l.id === 'lab')!;
+    const market = LANDMARKS.find((l) => l.id === 'market')!;
+    const goLab = cit.values.innovation >= cit.values.trade;
+    const spot = goLab ? lab : market;
+    cit.targetGx = spot.gx + (Math.random() - 0.5) * 1.6;
+    cit.targetGy = spot.gy + (Math.random() - 0.5) * 1.6;
+    cit.wealth = Math.min(160, cit.wealth + 6);
+    cit.economicTier = getEconomicTier(cit.wealth);
+    world.knowledgePoints += goLab ? 1.5 : 0.4;
+    cit.activity = goLab
+      ? 'Viết code & nghiên cứu sáng kiến mới trên máy tính tại Viện Sáng Chế'
+      : 'Chủ động mở rộng giao thương & tích lũy Đồng Nắng tại Chợ';
+    cit.freeWillThought =
+      traits.optimism >= 55
+        ? 'Mình muốn bứt phá thêm một bước nữa để đóng góp dấu ấn lớn hơn cho thung lũng!'
+        : 'Phải nỗ lực nhiều hơn mới yên tâm được về tương lai lâu dài của mình.';
+    return;
+  }
+
+  // Introverts naturally carve out quiet restorative solo moments at home or by the river
+  if (
+    hour >= 8 &&
+    hour < 20 &&
+    traits.extraversion <= 38 &&
+    Math.random() < 0.18 + (38 - traits.extraversion) * 0.005
+  ) {
+    const quietHome =
+      cit.id % 2 === 0
+        ? LANDMARKS.find((l) => l.id === 'homes_west')!
+        : LANDMARKS.find((l) => l.id === 'homes_east')!;
+    cit.targetGx = quietHome.gx + (Math.random() - 0.5) * 1.4;
+    cit.targetGy = quietHome.gy + (Math.random() - 0.5) * 1.4;
+    cit.energy = Math.min(100, cit.energy + 10);
+    cit.mood = Math.min(100, cit.mood + 6);
+    cit.activity = `Đọc sách & pha trà tĩnh lặng một mình tại ${cit.homeName}`;
+    cit.freeWillThought =
+      'Không gian yên tĩnh một mình thế này giúp mình nạp lại năng lượng và suy ngẫm thấu đáo hơn.';
+    return;
+  }
+
+  const leisureProb = Math.max(
+    0.16,
+    Math.min(0.42, 0.28 + (50 - traits.ambition) * 0.002 + (traits.extraversion - 50) * 0.0015)
+  );
+  if (hour >= 8 && hour < 18 && Math.random() < leisureProb) {
     const roll = Math.random();
     if (roll < 0.32 && cit.pet) {
       const spot =
@@ -3136,8 +4904,13 @@ function decideFreeWillAction(cit: Citizen, world: WorldState) {
       return;
     } else if (cit.job === 'Nhà sáng chế') {
       dest = LANDMARKS.find((l) => l.id === 'lab')!;
-      cit.activity = 'Nghiên cứu công nghệ xanh tại Viện Sáng Chế';
-      cit.freeWillThought = 'Thử nghiệm thiết kế mới giúp cuộc sống thung lũng bền vững hơn.';
+      if (Math.random() < 0.55) {
+        cit.activity = 'Viết code & mô phỏng hệ thống năng lượng trên máy tính tại Viện Sáng Chế';
+        cit.freeWillThought = 'Lập trình thuật toán mới trên máy tính giúp mạng lưới điện sạch vận hành thông minh hơn.';
+      } else {
+        cit.activity = 'Chế tạo nguyên mẫu cơ khí & nghiên cứu công nghệ xanh tại Viện Sáng Chế';
+        cit.freeWillThought = 'Tự tay lắp ráp thử nghiệm nguyên mẫu mới giúp cuộc sống thung lũng bền vững hơn.';
+      }
     } else if (cit.job === 'Thầy thuốc') {
       dest = LANDMARKS.find((l) => l.id === 'clinic')!;
       cit.activity = 'Bào chế trà & thuốc thảo mộc';
@@ -3256,8 +5029,7 @@ function onNewDay(world: WorldState) {
     });
   }
 
-  // Aging, wellness, births, natural passing
-  const ageUp = world.day % 3 === 0;
+  // True birthDay-driven individual aging, wellness, births, natural passing
   const herbalLaw = hasLaw(world, 'herbal_care');
 
   for (let i = world.citizens.length - 1; i >= 0; i--) {
@@ -3265,8 +5037,43 @@ function onNewDay(world: WorldState) {
     // Write heartfelt end-of-day diary reflection from yesterday's real activities & set today's fresh personal intention
     writeEndOfDayDiarySummary(world, c, Math.max(1, world.day - 1));
     c.dailyIntention = formDailyIntention(c, world);
-    if (ageUp) {
-      c.age += 1;
+
+    if (typeof c.birthDay !== 'number') {
+      c.birthDay = world.day - c.age * DAYS_PER_YEAR;
+    }
+    const nextAge = computeAgeFromBirthDay(world.day, c.birthDay);
+    if (nextAge > c.age) {
+      c.age = nextAge;
+      if (c.age === 2 && c.job === 'Em bé sơ sinh') {
+        c.job = 'Bé tập đi';
+        recordLifeMilestone(
+          world,
+          c,
+          'coming_of_age',
+          'Chập chững những bước đi đầu tiên',
+          `Bé ${c.name} đã tròn 2 tuổi, bắt đầu biết chạy lon ton quanh sân ${c.homeName} và bi bô trò chuyện cùng cha mẹ.`,
+          'joyful'
+        );
+      } else if (c.age === 5 && (c.job === 'Bé tập đi' || c.job === 'Em bé sơ sinh')) {
+        c.job = 'Học sinh';
+        c.wealth = 12;
+        recordLifeMilestone(
+          world,
+          c,
+          'coming_of_age',
+          'Ngày đầu đến Trường Học Rừng',
+          `Bé ${c.name} bước sang tuổi ${c.age}, chính thức khoác cặp đến Trường Học Rừng kết bạn và khám phá thiên nhiên.`,
+          'excited'
+        );
+        world.logs.unshift(
+          makeLog(
+            world.day,
+            world.minuteOfDay,
+            'life',
+            `Bé ${c.name} (${c.age} tuổi) lần đầu tung tăng tới Trường Học Rừng!`
+          )
+        );
+      }
       const newStage = getLifeStage(c.age);
       if (newStage !== c.stage) {
         c.stage = newStage;
@@ -3277,7 +5084,7 @@ function onNewDay(world: WorldState) {
               world.day,
               world.minuteOfDay,
               'life',
-              `${c.name} đã trưởng thành, có quyền bỏ phiếu tự do và chọn nghề ${c.job}.`
+              `${c.name} tròn ${c.age} tuổi, bước vào tuổi Thanh niên, có quyền bỏ phiếu tự do và chọn nghề ${c.job}.`
             )
           );
           addMemory(c, `Tốt nghiệp Trường Học Rừng và tự chọn nghề ${c.job}.`);
@@ -3285,14 +5092,14 @@ function onNewDay(world: WorldState) {
             world,
             c,
             'coming_of_age',
-            `Trưởng thành & chọn nghề ${c.job}`,
+            `Tuổi Thanh niên & chọn nghề ${c.job}`,
             `Tốt nghiệp Trường Học Rừng ở tuổi ${c.age}, lần đầu cầm lá phiếu công dân tự do và chọn theo đuổi con đường ${c.job.toLowerCase()}.`,
             'excited'
           );
           setCitizenEmotion(
             c,
             'excited',
-            `Chính thức trưởng thành và bước vào nghề ${c.job}!`,
+            `Chính thức bước vào tuổi Thanh niên và chọn nghề ${c.job}!`,
             94,
             world.day * 1440 + world.minuteOfDay
           );
@@ -3301,7 +5108,34 @@ function onNewDay(world: WorldState) {
             c,
             'achievement',
             `Ngày trưởng thành & tự chọn nghề ${c.job}`,
-            `Hôm nay mình chính thức tốt nghiệp Trường Học Rừng, đủ tuổi cầm lá phiếu công dân và tự quyết định theo đuổi nghề ${c.job}. Mình thấy tự hào và háo hức với chặng đường mới phía trước.`
+            `Hôm nay mình tròn ${c.age} tuổi, chính thức tốt nghiệp Trường Học Rừng, đủ tuổi cầm lá phiếu công dân và tự quyết định theo đuổi nghề ${c.job}.`
+          );
+        } else if (newStage === 'Trưởng thành') {
+          c.wealth = Math.min(160, (c.wealth ?? 50) + 12);
+          c.economicTier = getEconomicTier(c.wealth);
+          c.lawCompliance = Math.min(100, c.lawCompliance + 4);
+          recordLifeMilestone(
+            world,
+            c,
+            'career',
+            'Bước vào độ tuổi Trưởng thành vững vàng',
+            `Tròn ${c.age} tuổi với tay nghề ${c.job.toLowerCase()} chín chắn, sẵn sàng gánh vác gia đình và trách nhiệm cộng đồng tại thung lũng.`,
+            'joyful'
+          );
+          setCitizenEmotion(
+            c,
+            'joyful',
+            `Vững vàng bước sang tuổi Trưởng thành (${c.age} tuổi) với nhiều kinh nghiệm sống.`,
+            86,
+            world.day * 1440 + world.minuteOfDay
+          );
+          world.logs.unshift(
+            makeLog(
+              world.day,
+              world.minuteOfDay,
+              'life',
+              `${c.name} tròn ${c.age} tuổi, chính thức bước vào độ tuổi Trưởng thành chững chạc với nghề ${c.job}.`
+            )
           );
         } else if (newStage === 'Cao tuổi') {
           c.job = 'Cố vấn làng';
@@ -3309,36 +5143,56 @@ function onNewDay(world: WorldState) {
             world,
             c,
             'civic',
-            'Bước vào tuổi cao niên, trở thành Cố vấn làng',
-            `Ở tuổi ${c.age}, khép lại những năm tháng lao động miệt mài để truyền lại kinh nghiệm và chuyện xưa cho lớp trẻ thung lũng.`,
+            'Bước vào tuổi Cao tuổi, trở thành Cố vấn làng',
+            `Ở tuổi ${c.age}, mái tóc đã điểm bạc, khép lại những năm tháng lao động miệt mài để truyền lại kinh nghiệm và chuyện xưa cho lớp trẻ thung lũng.`,
             'peaceful'
+          );
+          setCitizenEmotion(
+            c,
+            'peaceful',
+            `Mỉm cười đón tuổi cao niên (${c.age} tuổi) bên con cháu và hàng xóm.`,
+            84,
+            world.day * 1440 + world.minuteOfDay
+          );
+          writeDiaryEntry(
+            world,
+            c,
+            'milestone',
+            `Bước sang tuổi ${c.age} an nhiên`,
+            `Tóc đã ngả bạc và bước chân chậm lại, nhưng nhìn thung lũng ngày một xanh tươi cùng lớp trẻ lớn lên khiến lòng mình thấy thật mãn nguyện.`
           );
           world.logs.unshift(
             makeLog(
               world.day,
               world.minuteOfDay,
               'life',
-              `${c.name} bước vào tuổi cao niên, trở thành Cố vấn truyền cảm hứng cho thế hệ trẻ.`
+              `${c.name} tròn ${c.age} tuổi, bước vào nhóm Cao tuổi và trở thành Cố vấn truyền cảm hứng cho thế hệ trẻ.`
             )
           );
         }
       }
     }
 
-    // Daily community economy (Đồng Nắng income & modest household upkeep)
-    if (typeof c.wealth !== 'number') c.wealth = 50;
-    const baseIncome =
-      c.stage === 'Trẻ em'
-        ? 4
-        : c.stage === 'Cao tuổi'
-          ? 7
-          : c.job === 'Thương nhân' || c.job === 'Nhà sáng chế'
-            ? 14
-            : 11;
-    const dailyUpkeep = c.stage === 'Trẻ em' ? 3 : 8;
-    const marketVariance = Math.floor(Math.random() * 7) - 3;
-    c.wealth = Math.max(0, Math.min(160, c.wealth + baseIncome - dailyUpkeep + marketVariance));
-    c.economicTier = getEconomicTier(c.wealth);
+    // Daily community economy (babies under 5 don't earn/spend currency)
+    if (c.age < 5) {
+      c.wealth = 0;
+      c.economicTier = 'Đủ đầy';
+    } else {
+      if (typeof c.wealth !== 'number') c.wealth = 50;
+      const ambBonus = Math.round(((c.traits?.ambition ?? 50) - 50) * 0.06);
+      const baseIncome =
+        c.stage === 'Trẻ em'
+          ? 4
+          : c.stage === 'Cao tuổi'
+            ? 7
+            : c.job === 'Thương nhân' || c.job === 'Nhà sáng chế'
+              ? 14 + ambBonus
+              : 11 + ambBonus;
+      const dailyUpkeep = c.stage === 'Trẻ em' ? 3 : 8;
+      const marketVariance = Math.floor(Math.random() * 7) - 3;
+      c.wealth = Math.max(0, Math.min(160, c.wealth + baseIncome - dailyUpkeep + marketVariance));
+      c.economicTier = getEconomicTier(c.wealth);
+    }
 
     // Grief healing cycle
     if ((c.griefTimer ?? 0) > 0) {
@@ -3443,7 +5297,7 @@ function onNewDay(world: WorldState) {
             };
             c.marriageHistory.unshift(wedRecordA);
             partner.marriageHistory.unshift(wedRecordB);
-            adjustAffinity(c, partner, 24);
+            adjustAffinity(c, partner, 24, world.day);
             c.mood = Math.min(100, c.mood + 16);
             partner.mood = Math.min(100, partner.mood + 16);
             c.emotionalNote = `Hạnh phúc vỡ òa trong ngày cưới cùng ${partner.name}!`;
@@ -3518,7 +5372,7 @@ function onNewDay(world: WorldState) {
             partner.relationshipStatus = 'Vừa chia tay';
             c.exPartnerName = partner.name;
             partner.exPartnerName = c.name;
-            adjustAffinity(c, partner, -32);
+            adjustAffinity(c, partner, -32, world.day);
             c.mood = Math.max(25, c.mood - 14);
             partner.mood = Math.max(25, partner.mood - 14);
             c.emotionalNote = `Hơi chạnh lòng sau khi chia tay ${partner.name}.`;
@@ -3637,7 +5491,7 @@ function onNewDay(world: WorldState) {
               note: 'Ly hôn văn minh dưới sự lắng nghe của Người Hòa Giải.',
             });
           }
-          adjustAffinity(c, partner, -38);
+          adjustAffinity(c, partner, -38, world.day);
           c.mood = Math.max(22, c.mood - 16);
           partner.mood = Math.max(22, partner.mood - 16);
           setCitizenEmotion(
@@ -3717,13 +5571,18 @@ function onNewDay(world: WorldState) {
     ) {
       const partner = world.citizens.find((p) => p.id === c.partnerId);
       if (partner && c.id < partner.id) {
+        const existingSiblingIds = Array.from(
+          new Set([...(c.childrenIds || []), ...(partner.childrenIds || [])])
+        );
         const baby = createCitizenInternal(world.nextCitizenId++, {
+          birthDay: world.day,
           age: 0,
           parents: [c.name, partner.name],
           parentIds: [c.id, partner.id],
+          siblingIds: existingSiblingIds,
           homeName: c.homeName,
           memories: [
-            `Chào đời trong vòng tay yêu thương của ${c.name} và ${partner.name}.`,
+            `Chào đời ngày ${world.day} trong vòng tay yêu thương của ${c.name} và ${partner.name}.`,
           ],
           milestones: [
             {
@@ -3733,7 +5592,7 @@ function onNewDay(world: WorldState) {
               season: SEASONS[world.seasonIndex % SEASONS.length] || 'Xuân',
               category: 'origin',
               title: 'Cất tiếng khóc chào đời tại thung lũng',
-              detail: `Chào đời khỏe mạnh trong niềm hạnh phúc ngập tràn của cha mẹ ${c.name} & ${partner.name} tại ${c.homeName}.`,
+              detail: `Chào đời khỏe mạnh ngày ${world.day} trong niềm hạnh phúc ngập tràn của cha mẹ ${c.name} & ${partner.name} tại ${c.homeName}.`,
               emotionTag: 'joyful',
             },
           ],
@@ -3741,6 +5600,14 @@ function onNewDay(world: WorldState) {
         world.citizens.push(baby);
         c.childrenIds.push(baby.id);
         partner.childrenIds.push(baby.id);
+        // Symmetrically update siblingIds on all existing brothers & sisters
+        for (const sibId of existingSiblingIds) {
+          const sib = world.citizens.find((s) => s.id === sibId);
+          if (sib) {
+            if (!Array.isArray(sib.siblingIds)) sib.siblingIds = [];
+            if (!sib.siblingIds.includes(baby.id)) sib.siblingIds.push(baby.id);
+          }
+        }
         setCitizenEmotion(
           c,
           'joyful',
@@ -3807,11 +5674,13 @@ function onNewDay(world: WorldState) {
       const ancestorRecord: DeceasedAncestor = {
         id: c.id,
         name: c.name,
+        birthDay: c.birthDay,
         ageAtPassing: c.age,
         passedDay: world.day,
         job: c.job,
         parents: [...c.parents],
         parentIds: [...c.parentIds],
+        siblingIds: [...(c.siblingIds || [])],
         childrenIds: [...c.childrenIds],
         marriageHistory: [...c.marriageHistory],
       };
@@ -3946,6 +5815,9 @@ function buildCivHooks(world: WorldState): CivEventHooks {
 }
 
 export function stepSimulation(world: WorldState, dt: number) {
+  if ((world.fireworksTimer ?? 0) > 0) {
+    world.fireworksTimer = Math.max(0, (world.fireworksTimer ?? 0) - Math.min(0.1, dt));
+  }
   if (world.speed === 0) return;
   const simDt = Math.min(0.25, dt) * world.speed;
 
@@ -4053,12 +5925,43 @@ export function stepSimulation(world: WorldState, dt: number) {
       c.emotion = computeCitizenEmotion(c, world);
     }
 
-    // Smooth movement toward autonomous destination
-    const dx = c.targetGx - c.gx;
-    const dy = c.targetGy - c.gy;
+    // Smooth movement toward autonomous destination — route across Wooden Footbridge (9.7, 7.6) instead of wading through the river!
+    const riverSideOf = (gx: number, gy: number) => {
+      // Piecewise linear centerline matching RIVER_CONTROL_WORLD in grid space
+      const riverX =
+        gy < 5.5
+          ? 8.5 - ((gy - 1.0) / 4.5) * 0.3
+          : gy < 9.2
+            ? 8.2 + ((gy - 5.5) / 3.7) * 2.6
+            : gy < 11.4
+              ? 10.8 + ((gy - 9.2) / 2.2) * 3.2
+              : 14.0 + ((gy - 11.4) / 1.4) * 3.4;
+      return gx - riverX;
+    };
+    const curSide = riverSideOf(c.gx, c.gy);
+    const goalSide = riverSideOf(c.targetGx, c.targetGy);
+    const crossingRiver = curSide * goalSide < -0.55;
+    const distToBridge = Math.hypot(9.7 - c.gx, 7.6 - c.gy);
+    const moveGoalGx = crossingRiver && distToBridge > 0.9 ? 9.7 : c.targetGx;
+    const moveGoalGy = crossingRiver && distToBridge > 0.9 ? 7.6 : c.targetGy;
+
+    const dx = moveGoalGx - c.gx;
+    const dy = moveGoalGy - c.gy;
     const dist = Math.hypot(dx, dy);
     if (dist > 0.12) {
-      const moveSpd = (c.stage === 'Cao tuổi' ? 0.95 : 1.48) * simDt;
+      const baseSpeed =
+        c.age <= 1
+          ? 0.35
+          : c.age <= 3
+            ? 0.62
+            : c.stage === 'Trẻ em'
+              ? 1.66
+              : c.stage === 'Thanh niên'
+                ? 1.78
+                : c.stage === 'Cao tuổi'
+                  ? 0.92
+                  : 1.48;
+      const moveSpd = baseSpeed * simDt;
       c.gx += (dx / dist) * Math.min(dist, moveSpd);
       c.gy += (dy / dist) * Math.min(dist, moveSpd);
       c.heading = Math.atan2(dx, dy);
@@ -4069,15 +5972,40 @@ export function stepSimulation(world: WorldState, dt: number) {
       for (let j = i + 1; j < world.citizens.length; j++) {
         const other = world.citizens[j];
         if (other.chatCooldown <= 0 && Math.hypot(c.gx - other.gx, c.gy - other.gy) < 1.35) {
-          c.chatCooldown = 22 + Math.random() * 18;
-          other.chatCooldown = 22 + Math.random() * 18;
+          // Extraversion controls how eagerly a citizen chats vs needs quiet recharge time
+          const extA = c.traits?.extraversion ?? 55;
+          const extB = other.traits?.extraversion ?? 55;
+          c.chatCooldown = Math.max(12, 34 - extA * 0.22) + Math.random() * 14;
+          other.chatCooldown = Math.max(12, 34 - extB * 0.22) + Math.random() * 14;
+
+          // Tender age-appropriate guard: infants & toddlers (0-4) never enter adult debates or drama!
+          if (c.age <= 4 || other.age <= 4) {
+            const baby = c.age <= 4 ? c : other;
+            const grownup = c.age <= 4 ? other : c;
+            if (grownup.age > 4) {
+              recordSpeech(
+                world,
+                grownup,
+                baby.age <= 1
+                  ? `Bé ${baby.name} ngoan quá, cười một cái nào!`
+                  : `Bé ${baby.name} đi cẩn thận kẻo ngã nhé, giỏi quá!`,
+                3.8
+              );
+              baby.speech = baby.age <= 1 ? 'Bi bô... hihi!' : 'Hihi! Mẹ ơi!';
+              baby.speechTimer = 3.5;
+              grownup.mood = Math.min(100, grownup.mood + 4);
+              baby.mood = Math.min(100, baby.mood + 4);
+              adjustAffinity(grownup, baby, 3, world.day, 1);
+            }
+            break;
+          }
 
           const compat = computeValueCompatibility(c, other);
           const currentAffinity = c.relationships?.[other.id] ?? 0;
 
           // 1. Mediation & Reconciliation if they were rivals OR if an elected Mediator/Order Chief steps in!
           if (c.rivalId === other.id && (c.mood > 68 || Math.random() < 0.32)) {
-            adjustAffinity(c, other, 32);
+            adjustAffinity(c, other, 32, world.day);
             c.rivalId = null;
             other.rivalId = null;
             c.mood = Math.min(100, c.mood + 8);
@@ -4113,7 +6041,7 @@ export function stepSimulation(world: WorldState, dt: number) {
           ) {
             const rivalCit = world.citizens.find((r) => r.id === other.rivalId);
             if (rivalCit) {
-              adjustAffinity(other, rivalCit, 30);
+              adjustAffinity(other, rivalCit, 30, world.day);
               other.rivalId = null;
               rivalCit.rivalId = null;
               recordSpeech(
@@ -4136,8 +6064,288 @@ export function stepSimulation(world: WorldState, dt: number) {
             }
           }
 
+          const hnStats = ensureHumanNature(world);
+          hnStats.totalSocialChecks += 1;
+          const nowSocialMin = Math.round(world.day * 1440 + world.minuteOfDay);
+          const cFlaws = c.flaws || generateHumanFlaws(c.id, c.age);
+          const oFlaws = other.flaws || generateHumanFlaws(other.id, other.age);
+          c.flaws = cFlaws;
+          other.flaws = oFlaws;
+
+          // 1B. Raw Human Nature Social Clashes: Infidelity Discovery / Secret Affair / Violence / Envy / Greed
+          let handledHumanFlawEvent = false;
+
+          // (a) Catching a spouse/partner's secret affair!
+          if (
+            !handledHumanFlawEvent &&
+            c.partnerId === other.id &&
+            other.affairPartnerId &&
+            other.affairPartnerId !== c.id &&
+            Math.random() < 0.42
+          ) {
+            const third = world.citizens.find((x) => x.id === other.affairPartnerId);
+            const thirdName = third ? third.name : 'người ngoài';
+            handledHumanFlawEvent = true;
+            other.affairPartnerId = null;
+            if (third && third.affairPartnerId === other.id) third.affairPartnerId = null;
+            adjustAffinity(c, other, -45, world.day);
+            c.mood = Math.max(15, c.mood - 24);
+            other.mood = Math.max(20, other.mood - 15);
+            world.harmony = Math.max(30, Math.round(world.harmony - 3));
+            setCitizenEmotion(
+              c,
+              'angry',
+              `Phát hiện ${other.name} lén lút ngoại tình với ${thirdName}!`,
+              98,
+              nowSocialMin
+            );
+            setCitizenEmotion(
+              other,
+              'anxious',
+              `Bị ${c.name} phát giác chuyện tình vụng trộm với ${thirdName}.`,
+              90,
+              nowSocialMin
+            );
+            recordSpeech(world, c, `Sao bạn dám phản bội tôi, lén lút qua lại với ${thirdName}?!`, 5.2);
+            other.speech = `Mình sai rồi ${c.name}, xin hãy nghe mình giải thích...`;
+            other.speechTimer = 4.8;
+            c.dramaNote = `Phát hiện ${other.name} ngoại tình với ${thirdName}, nổi trận lôi đình!`;
+            other.dramaNote = `Bị ${c.name} bắt gặp ngoại tình với ${thirdName}, cả làng xôn xao.`;
+            recordLifeMilestone(
+              world,
+              c,
+              'hardship',
+              `Phát giác ${other.name} ngoại tình`,
+              `Cú sốc tinh thần lớn khi phát hiện bạn đời ${other.name} có quan hệ ngoài luồng với ${thirdName}.`,
+              'angry'
+            );
+            pushSocialEvent(world, {
+              kind: 'drama',
+              title: `Bê bối ngoại tình: ${other.name} bị ${c.name} phát hiện`,
+              detail: `${c.name} nổi giận chất vấn ${other.name} giữa làng sau khi phát giác chuyện lén lút với ${thirdName}.`,
+              citizenIds: [c.id, other.id],
+            });
+            world.logs.unshift(
+              makeLog(
+                world.day,
+                world.minuteOfDay,
+                'social',
+                `Bê bối ngoại tình: ${c.name} phát hiện ${other.name} lén lút qua lại với ${thirdName}.`
+              )
+            );
+            recordHumanNatureIncident(
+              world,
+              'infidelity',
+              other,
+              `${other.name} bị ${c.name} phát hiện ngoại tình lén lút với ${thirdName}.`,
+              c
+            );
+          }
+
+          // (b) Secret Infidelity Temptation (married/dating citizen with high lust & restless marriage)
+          if (
+            !handledHumanFlawEvent &&
+            c.age >= 20 &&
+            other.age >= 20 &&
+            c.partnerId !== null &&
+            c.partnerId !== other.id &&
+            !c.affairPartnerId &&
+            !(c.parentIds || []).includes(other.id) &&
+            !(c.childrenIds || []).includes(other.id) &&
+            !(c.siblingIds || []).includes(other.id) &&
+            cFlaws.lust >= 50 &&
+            Math.random() < (cFlaws.lust - 38) * 0.012
+          ) {
+            handledHumanFlawEvent = true;
+            c.affairPartnerId = other.id;
+            adjustAffinity(c, other, 16, world.day);
+            const spouse = world.citizens.find((s) => s.id === c.partnerId);
+            c.dramaNote = `Đang lén lút ngoại tình sau lưng ${spouse ? spouse.name : 'bạn đời'} cùng ${other.name}.`;
+            other.dramaNote = `Vướng vào mối quan hệ mập mờ, bí mật với ${c.name}.`;
+            recordSpeech(world, c, `Đừng nói cho ${spouse ? spouse.name : 'ai'} biết nhé, tối nay gặp nhau sau đồi...`, 4.6);
+            other.speech = `Mạo hiểm thật đấy, nhưng mình sẽ giữ bí mật.`;
+            other.speechTimer = 4.4;
+            world.harmony = Math.max(35, Math.round(world.harmony - 2));
+            pushSocialEvent(world, {
+              kind: 'drama',
+              title: `Nghi vấn ngoại tình: ${c.name} & ${other.name}`,
+              detail: `Vài người thấy ${c.name} lén lút hẹn hò riêng với ${other.name} sau lưng ${spouse ? spouse.name : 'bạn đời'}.`,
+              citizenIds: [c.id, other.id],
+            });
+            recordHumanNatureIncident(
+              world,
+              'infidelity',
+              c,
+              `${c.name} lén lút bắt đầu mối quan hệ ngoài luồng với ${other.name} sau lưng ${spouse ? spouse.name : 'bạn đời'}.`,
+              other
+            );
+          }
+
+          // (c) Physical Violence / Brawl (high wrath + conflict/rivalry or provocation)
+          if (
+            !handledHumanFlawEvent &&
+            c.age >= 15 &&
+            other.age >= 15 &&
+            (cFlaws.wrath >= 58 || oFlaws.wrath >= 58) &&
+            (c.rivalId === other.id || currentAffinity < 5 || Math.random() < 0.14) &&
+            Math.random() < (Math.max(cFlaws.wrath, oFlaws.wrath) - 42) * 0.0055
+          ) {
+            handledHumanFlawEvent = true;
+            const aggressor = cFlaws.wrath >= oFlaws.wrath ? c : other;
+            const victim = aggressor.id === c.id ? other : c;
+            adjustAffinity(aggressor, victim, -28, world.day);
+            aggressor.rivalId = victim.id;
+            victim.rivalId = aggressor.id;
+            aggressor.health = Math.max(45, aggressor.health - 6);
+            victim.health = Math.max(40, victim.health - 12);
+            aggressor.mood = Math.max(20, aggressor.mood - 12);
+            victim.mood = Math.max(18, victim.mood - 16);
+            aggressor.lawCompliance = Math.max(20, aggressor.lawCompliance - 12);
+            world.lawOrderIndex = Math.max(35, Math.round(world.lawOrderIndex - 3));
+            world.harmony = Math.max(30, Math.round(world.harmony - 3));
+            setCitizenEmotion(
+              aggressor,
+              'angry',
+              `Mất kiểm soát cơn giận, lao vào xô xát với ${victim.name}!`,
+              97,
+              nowSocialMin
+            );
+            setCitizenEmotion(
+              victim,
+              'angry',
+              `Bị ${aggressor.name} gây sự và xô đẩy ngay giữa đường làng!`,
+              93,
+              nowSocialMin
+            );
+            recordSpeech(world, aggressor, `Nói thêm một câu nữa là đừng trách tôi động tay động chân đấy!`, 4.8);
+            victim.speech = `Quá đáng lắm rồi! Đừng tưởng lớn tiếng mà dọa được tôi!`;
+            victim.speechTimer = 4.6;
+            aggressor.dramaNote = `Vừa nổi nóng ẩu đả, xô xát với ${victim.name} khiến cả xóm hoảng hốt.`;
+            victim.dramaNote = `Vừa bị ${aggressor.name} xô xát trong cơn nóng giận.`;
+            recordLifeMilestone(
+              world,
+              aggressor,
+              'hardship',
+              `Xô xát ẩu đả với ${victim.name}`,
+              `Không kiềm chế được cơn giận dữ, xảy ra xô xát trực tiếp với ${victim.name} làm ảnh hưởng trật tự làng.`,
+              'angry'
+            );
+            pushSocialEvent(world, {
+              kind: 'drama',
+              title: `Xô xát bạo lực: ${aggressor.name} & ${victim.name}`,
+              detail: `Tranh cãi leo thang thành xô đẩy tay chân giữa ${aggressor.name} và ${victim.name}, bà con phải chạy tới can ngăn.`,
+              citizenIds: [aggressor.id, victim.id],
+            });
+            world.logs.unshift(
+              makeLog(
+                world.day,
+                world.minuteOfDay,
+                'social',
+                `Bạo lực cộng đồng: ${aggressor.name} mất bình tĩnh xô xát với ${victim.name}, trật tự làng giảm nhẹ.`
+              )
+            );
+            recordHumanNatureIncident(
+              world,
+              'violence',
+              aggressor,
+              `${aggressor.name} nổi nóng lao vào xô xát tay chân với ${victim.name}.`,
+              victim
+            );
+          }
+
+          // (d) Direct Envy / Jealousy Confrontation
+          if (
+            !handledHumanFlawEvent &&
+            c.age >= 15 &&
+            cFlaws.envy >= 56 &&
+            (other.wealth > c.wealth + 12 || other.civicOffice !== null || other.mood > c.mood + 10) &&
+            Math.random() < (cFlaws.envy - 42) * 0.006
+          ) {
+            handledHumanFlawEvent = true;
+            adjustAffinity(c, other, -16, world.day);
+            c.mood = Math.max(25, c.mood - 8);
+            other.mood = Math.max(30, other.mood - 5);
+            setCitizenEmotion(
+              c,
+              'envious',
+              `Ghen tỵ cay cú trước sự giàu có và danh tiếng của ${other.name}.`,
+              92,
+              nowSocialMin
+            );
+            recordSpeech(world, c, `Nhìn bạn sung túc thế kia chắc lại được ưu ái hơn người thường rồi!`, 4.6);
+            other.speech = `Mình làm việc vất vả mới có được, sao bạn lại nói lời đố kỵ như thế?`;
+            other.speechTimer = 4.6;
+            c.dramaNote = `Vừa buông lời mỉa mai đầy đố kỵ với ${other.name}.`;
+            other.dramaNote = `Cảm thấy chạnh lòng vì thái độ ghen tỵ của ${c.name}.`;
+            pushSocialEvent(world, {
+              kind: 'drama',
+              title: `So bì đố kỵ: ${c.name} mỉa mai ${other.name}`,
+              detail: `${c.name} tỏ thái độ ghen tỵ ra mặt trước sự dư dả và vị thế của ${other.name}.`,
+              citizenIds: [c.id, other.id],
+            });
+            recordHumanNatureIncident(
+              world,
+              'envy',
+              c,
+              `${c.name} công khai mỉa mai, đố kỵ với sự sung túc của ${other.name}.`,
+              other
+            );
+          }
+
+          // (e) Greedy Exploitation / Overcharging Neighbor
+          if (
+            !handledHumanFlawEvent &&
+            c.age >= 15 &&
+            cFlaws.greed >= 56 &&
+            other.wealth >= 22 &&
+            Math.random() < (cFlaws.greed - 42) * 0.0058
+          ) {
+            handledHumanFlawEvent = true;
+            const skim = Math.min(12, Math.max(4, Math.round(other.wealth * 0.12)));
+            c.wealth = Math.min(160, c.wealth + skim);
+            other.wealth = Math.max(6, other.wealth - skim);
+            c.economicTier = getEconomicTier(c.wealth);
+            other.economicTier = getEconomicTier(other.wealth);
+            adjustAffinity(c, other, -15, world.day);
+            c.lawCompliance = Math.max(25, c.lawCompliance - 6);
+            world.harmony = Math.max(35, Math.round(world.harmony - 2));
+            setCitizenEmotion(
+              c,
+              'greedy',
+              `Vừa chèn ép trao đổi lấy thêm ${skim} Đồng Nắng từ ${other.name}.`,
+              92,
+              nowSocialMin
+            );
+            setCitizenEmotion(
+              other,
+              'angry',
+              `Bực tức vì bị ${c.name} ép giá lấy mất ${skim} Đồng Nắng!`,
+              86,
+              nowSocialMin
+            );
+            recordSpeech(world, c, `Muốn đổi hàng thì trả thêm ${skim} Đồng Nắng đi, cơ hội không đợi ai đâu!`, 4.6);
+            other.speech = `Bạn tham lam quá đáng rồi đấy, giá này cao vô lý!`;
+            other.speechTimer = 4.6;
+            c.dramaNote = `Vừa ép giá thu lợi thêm ${skim} Đồng Nắng từ ${other.name}.`;
+            other.dramaNote = `Ấm ức vì bị ${c.name} trục lợi ép giá ngoài Chợ.`;
+            pushSocialEvent(world, {
+              kind: 'drama',
+              title: `Trục lợi tham lam: ${c.name} ép giá ${other.name}`,
+              detail: `${c.name} đòi thêm ${skim} Đồng Nắng trong giao dịch khiến ${other.name} bức xúc.`,
+              citizenIds: [c.id, other.id],
+            });
+            recordHumanNatureIncident(
+              world,
+              'greed',
+              c,
+              `${c.name} ép giá thu lợi thêm ${skim} Đồng Nắng từ ${other.name}.`,
+              other
+            );
+          }
+
           // 2. Singles sparks -> Dating!
           if (
+            !handledHumanFlawEvent &&
             !c.partnerId &&
             !other.partnerId &&
             c.age >= 20 &&
@@ -4151,7 +6359,7 @@ export function stepSimulation(world: WorldState, dt: number) {
             other.partnerId = c.id;
             c.relationshipStatus = 'Đang hẹn hò';
             other.relationshipStatus = 'Đang hẹn hò';
-            adjustAffinity(c, other, 28);
+            adjustAffinity(c, other, 28, world.day);
             c.mood = Math.min(100, c.mood + 10);
             other.mood = Math.min(100, other.mood + 10);
             setCitizenEmotion(
@@ -4208,7 +6416,7 @@ export function stepSimulation(world: WorldState, dt: number) {
           } else if (c.partnerId === other.id && Math.random() < 0.34) {
             // 3. Couple Moment: Sweet affection OR lovers' quarrel (drama that lowers affinity!)
             if (Math.random() < 0.38) {
-              adjustAffinity(c, other, -14);
+              adjustAffinity(c, other, -14, world.day);
               recordSpeech(world, c, `Sao hôm qua bạn đi chơi muộn mà không nhắn mình một tiếng?`, 4.6);
               other.speech = `Đừng giận mà, mình bận phụ việc ngoài Quảng Trường thôi!`;
               other.speechTimer = 4.6;
@@ -4231,7 +6439,7 @@ export function stepSimulation(world: WorldState, dt: number) {
                 )
               );
             } else {
-              adjustAffinity(c, other, 12);
+              adjustAffinity(c, other, 12, world.day);
               recordSpeech(world, c, `Ở bên ${other.name} ngày nào cũng thấy thật bình yên!`, 4.2);
               other.speech = `Mình cũng vậy, tối nay về nhà nấu bữa ngon nhé!`;
               other.speechTimer = 4.2;
@@ -4303,7 +6511,7 @@ export function stepSimulation(world: WorldState, dt: number) {
               },
             ];
             const d = dramaPool[Math.floor(Math.random() * dramaPool.length)];
-            adjustAffinity(c, other, d.affinityDelta);
+            adjustAffinity(c, other, d.affinityDelta, world.day);
             recordSpeech(world, c, d.a, 4.4);
             other.speech = d.b;
             other.speechTimer = 4.4;
@@ -4320,10 +6528,11 @@ export function stepSimulation(world: WorldState, dt: number) {
             });
             world.logs.unshift(makeLog(world.day, world.minuteOfDay, 'social', d.log));
           } else {
-            // 5. Warm Friendly Conversation (steadily builds friendship & future romance!)
-            adjustAffinity(c, other, compat >= 0 ? 8 : 3);
+            // 5. Warm Friendly Conversation (shaped by Personality Traits: optimism, extraversion, ambition!)
+            adjustAffinity(c, other, compat >= 0 ? 8 : 3, world.day);
             c.mood = Math.min(100, c.mood + 5);
             other.mood = Math.min(100, other.mood + 5);
+            const cTraits = c.traits || { extraversion: 55, optimism: 60, ambition: 50 };
             const phoneUnlocked = hasTech(world, 'valley_phone');
             const spaceUnlocked = hasTech(world, 'orbital_satellite') || hasTech(world, 'starship_program');
             const topics =
@@ -4332,21 +6541,36 @@ export function stepSimulation(world: WorldState, dt: number) {
                     SPACE_CHAT_LINES[Math.floor(Math.random() * SPACE_CHAT_LINES.length)],
                     `Thật kỳ diệu, thế hệ trẻ sau này sẽ còn khám phá xa hơn nữa!`,
                   ]
-                : phoneUnlocked && Math.random() < 0.4
+                : phoneUnlocked && Math.random() < 0.35
                   ? [
                       PHONE_CHAT_LINES[Math.floor(Math.random() * PHONE_CHAT_LINES.length)],
                       `Nhận được tin nhắn điện thoại của bạn rồi nha, tiện quá chừng!`,
                     ]
-                  : world.weather === 'snow'
-                    ? ['Tuyết rơi đẹp quá, nhớ giữ ấm nhé!', 'Tối nay uống trà gừng ở Quảng Trường nha!']
-                    : world.weather === 'rain'
-                      ? ['Mưa này vườn rau xanh tốt lắm đây!', 'Che chung tán lá với mình nào!']
-                      : world.weather === 'fog'
-                        ? ['Sương mù phủ kín sông đẹp như tranh vậy!', 'Đi chậm thôi nhé, sương sớm còn dày lắm!']
-                        : [
-                            `Bạn định bỏ phiếu cho đề xuất nào kỳ này?`,
-                            `Mình tự chọn theo điều tốt nhất cho thung lũng và tôn trọng luật chung!`,
-                          ];
+                  : cTraits.ambition >= 68 && Math.random() < 0.45
+                    ? [
+                        `Mình đang ấp ủ cải tiến công việc ${c.job.toLowerCase()} để đạt bước tiến mới!`,
+                        `Nghe đầy nhiệt huyết đó ${c.name}, có cần phụ một tay cứ bảo nhé!`,
+                      ]
+                    : cTraits.optimism <= 38 && Math.random() < 0.45
+                      ? [
+                          `Dạo này mình hơi lo chuyện thời tiết với mùa màng sắp tới...`,
+                          `Đừng lo quá ${c.name}, cả thung lũng luôn đùm bọc nhau mà!`,
+                        ]
+                      : cTraits.extraversion <= 36 && Math.random() < 0.45
+                        ? [
+                            `Chào ${other.name}, hôm nay yên bình quá nhỉ, mình chỉ dạo một lát rồi về nhà.`,
+                            `Thỉnh thoảng sống chậm vậy thật dễ chịu, chúc bạn một buổi chiều an yên!`,
+                          ]
+                        : world.weather === 'snow'
+                          ? ['Tuyết rơi đẹp quá, nhớ giữ ấm nhé!', 'Tối nay uống trà gừng ở Quảng Trường nha!']
+                          : world.weather === 'rain'
+                            ? ['Mưa này vườn rau xanh tốt lắm đây!', 'Che chung tán lá với mình nào!']
+                            : world.weather === 'fog'
+                              ? ['Sương mù phủ kín sông đẹp như tranh vậy!', 'Đi chậm thôi nhé, sương sớm còn dày lắm!']
+                              : [
+                                  `Bạn định bỏ phiếu cho đề xuất nào kỳ này?`,
+                                  `Mình tự chọn theo điều tốt nhất cho thung lũng và tôn trọng luật chung!`,
+                                ];
             recordSpeech(world, c, topics[0], 3.8);
             other.speech = topics[1];
             other.speechTimer = 3.8;
@@ -4448,3 +6672,605 @@ export function boostCivilizationResearch(world: WorldState): boolean {
 export function triggerStarshipLaunch(world: WorldState): boolean {
   return launchStarshipMission(world, buildCivHooks(world));
 }
+
+export const SPECIALIZATION_PROFILES: Record<
+  SkillDomain,
+  {
+    title: string;
+    valueAxis: ValueAxis;
+    landmarkId: string;
+    trainingActivity: string;
+    trainingThought: string;
+    speech: string;
+    bonusDesc: string;
+  }
+> = {
+  agriculture: {
+    title: 'Nông nghiệp sinh thái',
+    valueAxis: 'ecology',
+    landmarkId: 'farm',
+    trainingActivity: 'Thực hành chuyên sâu chăm sóc rau nhà kính & bào chế thảo mộc',
+    trainingThought: 'Áp dụng kỹ thuật canh tác xanh mới giúp vườn cây tươi tốt và giữ độ ẩm đất tốt hơn nhiều.',
+    speech: 'Mình đang rèn thêm tay nghề nông nghiệp xanh tại Nhà Kính!',
+    bonusDesc: '+35% tốc độ tiến bộ Nông nghiệp & sản lượng lương thực',
+  },
+  construction: {
+    title: 'Chế tạo & Xây dựng',
+    valueAxis: 'trade',
+    landmarkId: 'lab',
+    trainingActivity: 'Huấn luyện chế tạo cơ khí & lắp ráp khung gỗ bằng búa cờ-lê',
+    trainingThought: 'Đo đạc chuẩn từng khớp nối gỗ và khung thép để công trình trong thung lũng thật vững chắc.',
+    speech: 'Mình vừa luyện tay nghề chế tạo với bộ búa cờ-lê mới!',
+    bonusDesc: '+35% tốc độ tiến bộ Xây dựng & thu nhập chế tác',
+  },
+  technology: {
+    title: 'Công nghệ & Lập trình',
+    valueAxis: 'innovation',
+    landmarkId: 'lab',
+    trainingActivity: 'Huấn luyện viết code & mô phỏng hệ thống trên máy tính tại Viện Sáng Chế',
+    trainingThought: 'Viết thêm đoạn code tối ưu cảm biến năng lượng mặt trời trên máy tính, chạy mượt quá!',
+    speech: 'Mình đang thực hành viết code trên máy tính tại Viện Sáng Chế!',
+    bonusDesc: '+35% tốc độ tiến bộ Công nghệ & điểm Tri thức làng',
+  },
+  art: {
+    title: 'Nghệ thuật & Sáng tác',
+    valueAxis: 'culture',
+    landmarkId: 'plaza',
+    trainingActivity: 'Huấn luyện vẽ tranh màu nước & ký họa nghệ thuật tại Quảng Trường',
+    trainingThought: 'Phối sắc ánh nắng buổi sớm lên khung vẽ, mỗi nét cọ đều mang hơi thở của thung lũng.',
+    speech: 'Mình đang tập vẽ tranh màu nước và sáng tác bên Quảng Trường!',
+    bonusDesc: '+35% tốc độ tiến bộ Nghệ thuật & lan tỏa niềm vui',
+  },
+};
+
+function getSkillTierName(val: number): string {
+  if (val >= 80) return 'Bậc thầy';
+  if (val >= 60) return 'Thành thạo';
+  if (val >= 35) return 'Vững tay';
+  if (val >= 12) return 'Đang rèn luyện';
+  return 'Mới làm quen';
+}
+
+export function assignCitizenSpecialization(
+  world: WorldState,
+  citizenId: number,
+  domain: SkillDomain | null
+): { ok: boolean; message: string } {
+  const cit = world.citizens.find((c) => c.id === citizenId);
+  if (!cit) return { ok: false, message: 'Không tìm thấy cư dân.' };
+  if (domain && cit.age < 5) {
+    return {
+      ok: false,
+      message: `${cit.name} mới ${cit.age} tuổi, còn quá nhỏ để gán chuyên môn học nghề.`,
+    };
+  }
+
+  cit.assignedSpecialization = domain;
+
+  if (!domain) {
+    cit.dailyIntention = `Tự do khám phá nhịp sống thường nhật theo cảm hứng riêng của mình.`;
+    world.logs.unshift(
+      makeLog(
+        world.day,
+        world.minuteOfDay,
+        'life',
+        `${cit.name} chuyển sang chế độ phát triển tự do, không gò bó một chuyên môn cố định.`
+      )
+    );
+    return {
+      ok: true,
+      message: `Đã gỡ định hướng chuyên môn — ${cit.name} sẽ tự do lựa chọn hoạt động.`,
+    };
+  }
+
+  const profile = SPECIALIZATION_PROFILES[domain];
+  if (!cit.skills) {
+    cit.skills = computeInitialSkills(cit.id, cit.age, cit.job, cit.activityHistory || []);
+  }
+  const prevVal = Math.round(cit.skills[domain] ?? 0);
+  cit.skills[domain] = Math.min(100, Math.round((cit.skills[domain] + 2) * 10) / 10);
+  cit.values[profile.valueAxis] = Math.min(100, (cit.values[profile.valueAxis] ?? 55) + 4);
+  cit.dailyIntention = `Tập trung trau dồi chuyên môn ${profile.title} và ứng dụng vào đời sống thung lũng.`;
+
+  const lm = LANDMARKS.find((l) => l.id === profile.landmarkId) || LANDMARKS[3];
+  cit.targetGx = lm.gx + (Math.random() - 0.5) * 1.4;
+  cit.targetGy = lm.gy + (Math.random() - 0.5) * 1.4;
+  cit.activity = profile.trainingActivity;
+  cit.freeWillThought = profile.trainingThought;
+  cit.decisionTimer = 14;
+
+  setCitizenEmotion(
+    cit,
+    'excited',
+    `Vừa nhận định hướng chuyên môn ${profile.title}, tràn đầy hứng khởi học hỏi.`,
+    86,
+    world.day * 1440 + world.minuteOfDay
+  );
+  recordSpeech(world, cit, profile.speech, 4.8);
+  recordCitizenActivity(world, cit);
+  writeDiaryEntry(
+    world,
+    cit,
+    'achievement',
+    `Bắt đầu theo đuổi chuyên môn ${profile.title}`,
+    `Từ Ngày ${world.day}, mình quyết tâm rèn luyện sâu hơn mảng ${profile.title.toLowerCase()} (hiện đạt ${Math.round(cit.skills[domain])}/100) để góp sức nhiều hơn cho cả thung lũng.`
+  );
+  world.logs.unshift(
+    makeLog(
+      world.day,
+      world.minuteOfDay,
+      'life',
+      `${cit.name} được gán chuyên môn ${profile.title} (${prevVal} → ${Math.round(cit.skills[domain])}/100).`
+    )
+  );
+  if (world.logs.length > 90) world.logs.length = 90;
+
+  return {
+    ok: true,
+    message: `Đã gán chuyên môn ${profile.title} cho ${cit.name} (+35% tốc độ tiến bộ).`,
+  };
+}
+
+export function trainCitizenSkill(
+  world: WorldState,
+  citizenId: number,
+  domain: SkillDomain
+): {
+  ok: boolean;
+  gain: number;
+  newValue: number;
+  reachedNewTier: boolean;
+  newTier: string;
+  message: string;
+} {
+  const cit = world.citizens.find((c) => c.id === citizenId);
+  if (!cit) {
+    return {
+      ok: false,
+      gain: 0,
+      newValue: 0,
+      reachedNewTier: false,
+      newTier: '',
+      message: 'Không tìm thấy cư dân.',
+    };
+  }
+  if (cit.age < 5) {
+    return {
+      ok: false,
+      gain: 0,
+      newValue: Math.round(cit.skills?.[domain] ?? 0),
+      reachedNewTier: false,
+      newTier: getSkillTierName(cit.skills?.[domain] ?? 0),
+      message: `${cit.name} (${cit.age} tuổi) còn bé, cần vui chơi và ngủ nghỉ tự nhiên thay vì huấn luyện.`,
+    };
+  }
+  if (cit.energy < 14) {
+    return {
+      ok: false,
+      gain: 0,
+      newValue: Math.round(cit.skills?.[domain] ?? 0),
+      reachedNewTier: false,
+      newTier: getSkillTierName(cit.skills?.[domain] ?? 0),
+      message: `${cit.name} đang thấm mệt (${Math.round(cit.energy)}% năng lượng), hãy để cư dân nghỉ ngơi chút nhé.`,
+    };
+  }
+
+  if (!cit.skills) {
+    cit.skills = computeInitialSkills(cit.id, cit.age, cit.job, cit.activityHistory || []);
+  }
+
+  const profile = SPECIALIZATION_PROFILES[domain];
+  const prevVal = cit.skills[domain] ?? 0;
+  const prevTier = getSkillTierName(prevVal);
+
+  if (prevVal >= 100) {
+    return {
+      ok: false,
+      gain: 0,
+      newValue: 100,
+      reachedNewTier: false,
+      newTier: 'Bậc thầy',
+      message: `${cit.name} đã đạt đỉnh cao 100/100 ở mảng ${profile.title}!`,
+    };
+  }
+
+  const ambitionFactor = ((cit.traits?.ambition ?? 50) - 50) * 0.035;
+  const specBonus = cit.assignedSpecialization === domain ? 2.2 : 0;
+  const rawGain = Math.max(4, Math.min(10, Math.round((5.5 + ambitionFactor + specBonus) * 10) / 10));
+  const newVal = Math.min(100, Math.round((prevVal + rawGain) * 10) / 10);
+  const actualGain = Math.round((newVal - prevVal) * 10) / 10;
+  const newTier = getSkillTierName(newVal);
+  const reachedNewTier = newTier !== prevTier;
+
+  cit.skills[domain] = newVal;
+  cit.trainingSessionsCount = (cit.trainingSessionsCount || 0) + 1;
+  cit.energy = Math.max(10, cit.energy - 8);
+  cit.mood = Math.min(100, cit.mood + 4);
+  cit.values[profile.valueAxis] = Math.min(100, (cit.values[profile.valueAxis] ?? 55) + 2);
+
+  // Tangible valley yield from hands-on training
+  if (domain === 'technology') {
+    world.knowledgePoints += 1.8;
+  } else if (domain === 'agriculture') {
+    world.foodStock = Math.min(999, world.foodStock + 3);
+  } else if (domain === 'construction') {
+    cit.wealth = Math.min(160, cit.wealth + 5);
+    cit.economicTier = getEconomicTier(cit.wealth);
+  } else {
+    world.harmony = Math.min(100, world.harmony + 0.6);
+  }
+
+  // Send citizen to landmark & start matching 3D practice animation immediately
+  const lm = LANDMARKS.find((l) => l.id === profile.landmarkId) || LANDMARKS[3];
+  cit.targetGx = lm.gx + (Math.random() - 0.5) * 1.4;
+  cit.targetGy = lm.gy + (Math.random() - 0.5) * 1.4;
+  cit.activity = profile.trainingActivity;
+  cit.freeWillThought = profile.trainingThought;
+  cit.decisionTimer = 16;
+
+  setCitizenEmotion(
+    cit,
+    reachedNewTier ? 'joyful' : 'excited',
+    reachedNewTier
+      ? `Vừa thăng cấp tay nghề ${profile.title} lên mức ${newTier} (${Math.round(newVal)}/100)!`
+      : `Vừa hoàn thành buổi huấn luyện ${profile.title}, cảm thấy tự tin và tiến bộ rõ rệt.`,
+    reachedNewTier ? 92 : 85,
+    world.day * 1440 + world.minuteOfDay
+  );
+  recordSpeech(
+    world,
+    cit,
+    reachedNewTier
+      ? `Tuyệt quá! Tay nghề ${profile.title} của mình đã đạt mức ${newTier}!`
+      : profile.speech,
+    4.6
+  );
+
+  // Record in activity history without double-awarding passive skill on top of explicit training
+  if (!Array.isArray(cit.activityHistory)) cit.activityHistory = [];
+  cit.activityHistory.unshift({
+    id: `train-${world.day}-${Math.floor(world.minuteOfDay)}-${cit.id}-${Math.random().toString(36).slice(2, 6)}`,
+    day: world.day,
+    timeLabel: formatClock(world.minuteOfDay),
+    season: SEASONS[world.seasonIndex % 4] || 'Xuân',
+    kind: 'work',
+    activity: profile.trainingActivity,
+    thought: profile.trainingThought,
+    mood: Math.round(cit.mood),
+    energy: Math.round(cit.energy),
+  });
+  if (cit.activityHistory.length > 32) cit.activityHistory.length = 32;
+
+  if (reachedNewTier && (newTier === 'Thành thạo' || newTier === 'Bậc thầy')) {
+    if (!Array.isArray(cit.milestones)) cit.milestones = [];
+    const msTitle = `Đạt mức ${newTier} chuyên môn ${profile.title}`;
+    const alreadyHas = cit.milestones.some((m) => m.title === msTitle);
+    if (!alreadyHas) {
+      cit.milestones.unshift({
+        id: `ms-skill-${domain}-${world.day}-${cit.id}`,
+        day: world.day,
+        ageAtEvent: cit.age,
+        season: SEASONS[world.seasonIndex % 4] || 'Xuân',
+        category: 'career',
+        title: msTitle,
+        detail: `Sau nhiều buổi rèn luyện kiên trì, ${cit.name} đạt ${Math.round(newVal)}/100 điểm kỹ năng ${profile.title} và trở thành nguồn cảm hứng cho cả làng.`,
+        emotionTag: 'joyful',
+      });
+    }
+    writeDiaryEntry(
+      world,
+      cit,
+      'achievement',
+      msTitle,
+      `Hôm nay thật đáng nhớ — buổi thực hành ${profile.title.toLowerCase()} đã giúp mình chạm mốc ${newTier} (${Math.round(newVal)}/100)!`
+    );
+  }
+
+  world.logs.unshift(
+    makeLog(
+      world.day,
+      world.minuteOfDay,
+      'life',
+      `${cit.name} hoàn thành buổi huấn luyện ${profile.title} (+${actualGain} → ${Math.round(newVal)}/100${reachedNewTier ? ` · ${newTier}` : ''}).`
+    )
+  );
+  if (world.logs.length > 90) world.logs.length = 90;
+
+  return {
+    ok: true,
+    gain: actualGain,
+    newValue: Math.round(newVal),
+    reachedNewTier,
+    newTier,
+    message: reachedNewTier
+      ? `+${actualGain} ${profile.title} · Thăng hạng ${newTier} (${Math.round(newVal)}/100)!`
+      : `+${actualGain} ${profile.title} (${Math.round(newVal)}/100)${specBonus > 0 ? ' · thưởng chuyên môn' : ''}`,
+  };
+}
+
+export function encourageCitizenMeetup(
+  world: WorldState,
+  citizenAId: number,
+  citizenBId: number
+): { ok: boolean; affinity: number; interactions: number; message: string } {
+  if (citizenAId === citizenBId) {
+    return { ok: false, affinity: 0, interactions: 0, message: 'Hãy chọn hai cư dân khác nhau.' };
+  }
+  const a = world.citizens.find((c) => c.id === citizenAId);
+  const b = world.citizens.find((c) => c.id === citizenBId);
+  if (!a || !b) {
+    return { ok: false, affinity: 0, interactions: 0, message: 'Không tìm thấy cư dân.' };
+  }
+
+  const prevAff = a.relationships?.[b.id] ?? 0;
+  const delta = prevAff < 0 ? 10 : 7;
+  adjustAffinity(
+    a,
+    b,
+    delta,
+    world.day,
+    2,
+    prevAff < 0 ? 'Gặp gỡ trò chuyện & làm dịu hiểu lầm' : 'Hẹn gặp gắn kết tại Quảng Trường'
+  );
+
+  // If they were rivals and warmed back up past 5, reconcile naturally
+  if (a.rivalId === b.id && (a.relationships[b.id] ?? 0) >= 5) {
+    a.rivalId = null;
+    if (b.rivalId === a.id) b.rivalId = null;
+  }
+
+  const plaza = LANDMARKS.find((l) => l.id === 'plaza') || LANDMARKS[3];
+  const meetGx = plaza.gx + (Math.random() - 0.5) * 1.6;
+  const meetGy = plaza.gy + (Math.random() - 0.5) * 1.6;
+  if (a.age > 3) {
+    a.targetGx = meetGx - 0.35;
+    a.targetGy = meetGy;
+    a.activity = `Trò chuyện gắn kết cùng ${b.name} tại Quảng Trường`;
+    a.freeWillThought = `Gặp ${b.name} tán gẫu một lát thấy vui và hiểu nhau hơn hẳn.`;
+    a.decisionTimer = 12;
+  }
+  if (b.age > 3) {
+    b.targetGx = meetGx + 0.35;
+    b.targetGy = meetGy;
+    b.activity = `Trò chuyện gắn kết cùng ${a.name} tại Quảng Trường`;
+    b.freeWillThought = `Thật quý những phút giây sẻ chia chân thành cùng ${a.name}.`;
+    b.decisionTimer = 12;
+  }
+
+  a.mood = Math.min(100, a.mood + 5);
+  b.mood = Math.min(100, b.mood + 5);
+  const nowMin = world.day * 1440 + world.minuteOfDay;
+  setCitizenEmotion(a, 'joyful', `Vừa có cuộc trò chuyện ấm áp cùng ${b.name}.`, 84, nowMin);
+  setCitizenEmotion(b, 'joyful', `Vừa gặp gỡ và chia sẻ niềm vui với ${a.name}.`, 84, nowMin);
+  recordSpeech(world, a, `${b.name} ơi, ra Quảng Trường uống trà trò chuyện chút nhé!`, 4.5);
+
+  const entry = (a.friendshipList || []).find((f) => f.citizenId === b.id);
+  const affinity = Math.round(entry?.affinity ?? a.relationships[b.id] ?? 0);
+  const interactions = entry?.interactions ?? 1;
+
+  world.logs.unshift(
+    makeLog(
+      world.day,
+      world.minuteOfDay,
+      'social',
+      `${a.name} và ${b.name} gặp gỡ trò chuyện tại Quảng Trường (thân thiết ${affinity >= 0 ? `+${affinity}` : affinity}, ${interactions} lần tương tác).`
+    )
+  );
+  if (world.logs.length > 90) world.logs.length = 90;
+
+  return {
+    ok: true,
+    affinity,
+    interactions,
+    message: `${a.name} & ${b.name} đã hẹn gặp trò chuyện (+${delta} thân thiết).`,
+  };
+}
+
+export interface ExemplaryCitizenRank {
+  rank: number;
+  citizen: Citizen;
+  contributions: number;
+  satisfaction: number;
+  workAndCivicActions: number;
+  ballotsCast: number;
+  milestonesCount: number;
+  avgSkill: number;
+  topSkillLabel: string;
+  officeShortTitle: string | null;
+  compositeScore: number;
+  highlightSummary: string;
+}
+
+export function computeExemplaryCitizens(
+  world: WorldState,
+  limit = 5
+): ExemplaryCitizenRank[] {
+  // Count historical + current democratic ballots cast per citizen
+  const ballotsByCitizen = new Map<number, number>();
+  for (const b of world.currentElection?.ballots || []) {
+    ballotsByCitizen.set(b.citizenId, (ballotsByCitizen.get(b.citizenId) || 0) + 1);
+  }
+  for (const past of world.electionHistory || []) {
+    for (const b of past.ballots || []) {
+      ballotsByCitizen.set(b.citizenId, (ballotsByCitizen.get(b.citizenId) || 0) + 1);
+    }
+  }
+
+  const eligible = world.citizens.filter((c) => c.age >= 5);
+  const scored: Omit<ExemplaryCitizenRank, 'rank'>[] = eligible.map((c) => {
+    const workAndCivicActions = (c.activityHistory || []).filter(
+      (a) => a.kind === 'work' || a.kind === 'civic' || a.kind === 'culture'
+    ).length;
+    const ballotsCast = ballotsByCitizen.get(c.id) || (c.hasVotedCurrentRound ? 1 : 0);
+    const milestonesCount = (c.milestones || []).filter(
+      (m) => m.category === 'career' || m.category === 'civic' || m.category === 'discovery'
+    ).length;
+    const trainingCount = c.trainingSessionsCount || 0;
+    const officeBonus = c.civicOffice ? 4 : 0;
+
+    // Quantitative contribution tally grounded directly in recorded actions & civic service
+    const contributions =
+      workAndCivicActions +
+      ballotsCast * 2 +
+      milestonesCount * 2 +
+      trainingCount * 2 +
+      officeBonus;
+
+    const satisfaction = Math.max(0, Math.min(100, Math.round(c.mood)));
+
+    const sk = c.skills || { agriculture: 30, construction: 30, technology: 30, art: 30 };
+    const avgSkill = Math.round(
+      (sk.agriculture + sk.construction + sk.technology + sk.art) / 4
+    );
+    const topMeta = SKILL_DOMAINS_META.reduce((best, item) =>
+      (sk[item.key] ?? 0) > (sk[best.key] ?? 0) ? item : best
+    );
+    const officeShortTitle = c.civicOffice ? OFFICE_META[c.civicOffice].shortTitle : null;
+
+    const compositeScore = Math.round(
+      contributions * 2.5 + satisfaction * 0.7 + avgSkill * 0.35
+    );
+
+    const reasons: string[] = [];
+    if (officeShortTitle) reasons.push(officeShortTitle);
+    if (ballotsCast > 0) reasons.push(`${ballotsCast} kỳ bầu cử`);
+    if (trainingCount > 0) reasons.push(`${trainingCount} buổi rèn nghề`);
+    reasons.push(`Thế mạnh ${topMeta.label}`);
+
+    return {
+      citizen: c,
+      contributions,
+      satisfaction,
+      workAndCivicActions,
+      ballotsCast,
+      milestonesCount,
+      avgSkill,
+      topSkillLabel: topMeta.label,
+      officeShortTitle,
+      compositeScore,
+      highlightSummary: reasons.slice(0, 3).join(' · '),
+    };
+  });
+
+  scored.sort(
+    (a, b) =>
+      b.compositeScore - a.compositeScore ||
+      b.contributions - a.contributions ||
+      b.satisfaction - a.satisfaction
+  );
+
+  return scored.slice(0, limit).map((item, idx) => ({
+    rank: idx + 1,
+    ...item,
+  }));
+}
+
+export interface HumanNatureMetrics {
+  /** % tỷ lệ cư dân có xu hướng hoặc từng gây bạo lực */
+  violenceRate: number;
+  /** % tỷ lệ cư dân trưởng thành ngoại tình / thiếu chung thủy */
+  infidelityRate: number;
+  /** % tỷ lệ cư dân biểu hiện lòng tham tiền bạc */
+  greedRate: number;
+  /** % tỷ lệ cư dân biểu hiện thói đố kỵ */
+  envyRate: number;
+  /** % tỷ lệ 3 tật xấu bổ sung */
+  gluttonyRate: number;
+  prideRate: number;
+  slothRate: number;
+  violenceCount: number;
+  infidelityCount: number;
+  greedCount: number;
+  envyCount: number;
+  gluttonyCount: number;
+  prideCount: number;
+  slothCount: number;
+  activeAffairsCount: number;
+  angryNowCount: number;
+  enviousNowCount: number;
+  greedyNowCount: number;
+  avgFlawIntensity: number;
+  recentIncidents: HumanNatureIncident[];
+}
+
+export function computeHumanNatureMetrics(world: WorldState): HumanNatureMetrics {
+  const hn = world.humanNature || createInitialHumanNatureStats();
+  const citizens = world.citizens || [];
+  const eligible = citizens.filter((c) => c.age >= 15);
+  const denom = Math.max(1, eligible.length);
+  const adultPairs = citizens.filter((c) => c.age >= 20);
+  const affairDenom = Math.max(1, adultPairs.length);
+
+  let highWrath = 0;
+  let highLust = 0;
+  let highGreed = 0;
+  let highEnvy = 0;
+  let highGluttony = 0;
+  let highPride = 0;
+  let highSloth = 0;
+  let activeAffairs = 0;
+  let flawSum = 0;
+
+  let angryNowCount = 0;
+  let enviousNowCount = 0;
+  let greedyNowCount = 0;
+
+  for (const c of citizens) {
+    if (c.emotion?.type === 'angry') angryNowCount += 1;
+    else if (c.emotion?.type === 'envious') enviousNowCount += 1;
+    else if (c.emotion?.type === 'greedy') greedyNowCount += 1;
+
+    if (c.age < 15) continue;
+    const f = c.flaws;
+    if (!f) continue;
+    if (f.wrath >= 55) highWrath += 1;
+    if (f.lust >= 55) highLust += 1;
+    if (f.greed >= 55) highGreed += 1;
+    if (f.envy >= 55) highEnvy += 1;
+    if (f.gluttony >= 55) highGluttony += 1;
+    if (f.pride >= 55) highPride += 1;
+    if (f.sloth >= 55) highSloth += 1;
+    if (c.affairPartnerId) activeAffairs += 1;
+    flawSum += (f.wrath + f.lust + f.greed + f.envy + f.gluttony + f.pride + f.sloth) / 7;
+  }
+
+  // Blend real citizen trait prevalence + live recorded incidents (capped cleanly to 0..100%)
+  const clampPct = (v: number) => Math.max(0, Math.min(100, Math.round(v * 10) / 10));
+  const incidentBoost = (count: number) => Math.min(28, (count / Math.max(4, denom)) * 18);
+
+  const violenceRate = clampPct((highWrath / denom) * 72 + incidentBoost(hn.violenceCount) + angryNowCount * 2.5);
+  const infidelityRate = clampPct(
+    (highLust / affairDenom) * 58 + (activeAffairs / affairDenom) * 35 + incidentBoost(hn.infidelityCount)
+  );
+  const greedRate = clampPct((highGreed / denom) * 72 + incidentBoost(hn.greedCount) + greedyNowCount * 2.5);
+  const envyRate = clampPct((highEnvy / denom) * 72 + incidentBoost(hn.envyCount) + enviousNowCount * 2.5);
+  const gluttonyRate = clampPct((highGluttony / denom) * 75 + incidentBoost(hn.gluttonyCount));
+  const prideRate = clampPct((highPride / denom) * 75 + incidentBoost(hn.prideCount));
+  const slothRate = clampPct((highSloth / denom) * 75 + incidentBoost(hn.slothCount));
+
+  return {
+    violenceRate,
+    infidelityRate,
+    greedRate,
+    envyRate,
+    gluttonyRate,
+    prideRate,
+    slothRate,
+    violenceCount: hn.violenceCount,
+    infidelityCount: hn.infidelityCount,
+    greedCount: hn.greedCount,
+    envyCount: hn.envyCount,
+    gluttonyCount: hn.gluttonyCount,
+    prideCount: hn.prideCount,
+    slothCount: hn.slothCount,
+    activeAffairsCount: activeAffairs,
+    angryNowCount,
+    enviousNowCount,
+    greedyNowCount,
+    avgFlawIntensity: Math.round(flawSum / denom),
+    recentIncidents: hn.recentIncidents || [],
+  };
+}
+
+
+
